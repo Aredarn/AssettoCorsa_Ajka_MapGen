@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v40** (2026-11-24 20:02): build of the map
 - **v39** (2026-11-18 16:05): build of the map
 - **v38** (2026-11-18 15:47): build of the map
 - **v37** (2026-11-18 15:33): build stopped
