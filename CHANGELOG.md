@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v64** (2026-11-26 13:58): Downtown: ten-storey towers D1, Y, Q, V1, the M1-P row, the post office; the lights at Fo ut / Petofi u. taken through the corner with two slip lanes; fence overhaul (plot boundaries, gates); power poles wired; car models v3; collision meshes split to <= 20k triangles (cars fell through at the SPAR and Tesco roundabouts).
 - **v63** (2026-11-26 11:05): The cars no longer cut away by the road surface.
 - **v62** (2026-11-26 10:41): The driver's five cars in front of the garages (first placement).
 - **v61** (2026-11-26 10:02): Szent Istvan u. 59 (yellow block, ground + 3, three staircases, balconies, 14 garages, the slope and meadow); Kele u. 15 and 15/A with the yard and parking places.
