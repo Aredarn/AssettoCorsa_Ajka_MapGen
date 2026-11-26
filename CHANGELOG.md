@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v66** (2026-11-26 15:05): The loop lies on the flat downtown plane too (the junction stood 1.5 m low).
 - **v65** (2026-11-26 14:37): Downtown round the lights made flat (the radar elevation data had 1-2 m humps there); collision split in the build itself.
 - **v64** (2026-11-26 13:58): Downtown: ten-storey towers D1, Y, Q, V1, the M1-P row, the post office; the lights at Fo ut / Petofi u. taken through the corner with two slip lanes; fence overhaul (plot boundaries, gates); power poles wired; car models v3; collision meshes split to <= 20k triangles (cars fell through at the SPAR and Tesco roundabouts).
 - **v63** (2026-11-26 11:05): The cars no longer cut away by the road surface.
