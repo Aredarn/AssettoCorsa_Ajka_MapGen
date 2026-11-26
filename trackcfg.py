@@ -1,0 +1,175 @@
+"""
+trackcfg.py - which map is being built. Select with the environment variable TRACK (default: bakony).
+Each map has its own cache and output folder; textures, sprites and the downloaded assets are shared.
+
+    TRACK=ajka  blender -b --python bakony_ac/build_track.py
+"""
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+NAME = os.environ.get("TRACK", "bakony").strip().lower() or "bakony"
+
+CREDITS = (" Map data (c) OpenStreetMap contributors (ODbL); buildings partly from Microsoft Global ML Building "
+           "Footprints (ODbL); elevation: Terrarium tiles (Mapzen / AWS open data); tree cover: Copernicus Land "
+           "Monitoring Service HRL 2018 (c) European Union; land cover: ESA WorldCover 2021 (CC BY 4.0); street-level "
+           "data: Mapillary contributors (CC BY-SA); textures and plants: Poly Haven and ambientCG (CC0).")
+
+TRACKS = {
+    "bakony": dict(
+        out_name="bakony_loop", title="Bakony Loop", desc="Bakonykoppany - Bakonybel - Zirc - Csesznek.",
+        city="Bakonybel", geotags=["47.26", "17.73"],
+        places=["Bakonykoppány", "Bakonybél", "Zirc", "Csesznek"],
+        via=[],
+        # Bakonybel: keep the loop on road 8301 (Papai ut - Szent Gellert ter - Fo utca - Koveshegy utca)
+        # Csesznek: stay on road 82, the curvy valley section below the castle, not the village road
+        via_before={"Bakonybél": [(47.25763, 17.72157), (47.25286, 17.72616)],
+                    "Csesznek": [(47.334952, 17.885441), (47.341537, 17.878307)]},
+        via_after={"Bakonybél": [(47.2530478, 17.7316193), (47.2556125, 17.7313111), (47.2565214, 17.7324615),
+                                 (47.2560066, 17.7359216)],
+                   "Csesznek": [(47.351762, 17.869571), (47.353477, 17.873359), (47.356551, 17.87104),
+                                (47.361489, 17.873664), (47.365362, 17.874804)]},
+        road_ref_w={"82": 7.0, "832": 6.6, "8301": 6.0, "83123": 5.6, "82113": 5.0, "8219": 6.0},
+        town_centres=[(47.2626, 17.8730)],                       # Zirc, Rakoczi ter (lat, lon)
+        extra_osm=["zirc_osm.json", "csesznek_osm.json"],
+    ),
+    # Ajka centre -> Kolontar -> Devecser centre on road 7339, back to Ajka on main road 8 and road 7308
+    "ajka": dict(
+        out_name="ajka_devecser", title="Ajka - Kolontar - Devecser",
+        desc="Ajka - Kolontar - Devecser on road 7339, back on main road 8.",
+        city="Ajka", geotags=["47.10", "17.50"],
+        places=["Ajka", "Kolontár", "Devecser"],
+        # the way back: road 8 (two points), then 7308 into Ajka
+        via=[(47.112531, 17.450173), (47.135284, 17.520038), (47.134085, 17.546771), (47.120191, 17.544538),
+             (47.113274, 17.552578)],
+        via_before={}, via_after={},
+        # the geocoded town points lie on side streets: pin them onto the main road (lat, lon)
+        #   Ajka: Petofi Sandor utca (7339) in the centre, just west of where Fo ut (7308) comes back in
+        #   Devecser: Kossuth Lajos utca (7324), between Szabadsag ter and Papai utca
+        waypoint_fix={"Ajka": (47.104707, 17.558652), "Devecser": (47.104633, 17.436962)},
+        # Street View: 7339 ~6.4 m with centre dashes only outside the towns; road 8 two 3.75 m lanes with solid edge
+        # lines; 7308 (Ajka, Fo ut) ~7 m; 7324 (Devecser) ~6.5 m
+        road_width=7.5, road_ref_w={"7339": 6.4, "8": 7.5, "7308": 7.0, "7324": 6.5}, plain_refs=("7339",),
+        town_centres=[(47.1056579, 17.5587276), (47.104052, 17.4364185)],     # Ajka, Devecser
+        extra_osm=["town_osm.json"],
+        # scrub hedges beside 7339 (Street View survey every 250-500 m, 2022-23): (km from, km to, side, density)
+        hedges=[(2.9, 4.9, "B", 1.0), (4.9, 5.6, "L", 1.0), (5.6, 6.15, "B", 1.0), (6.15, 6.4, "L", 1.0),
+                (6.4, 7.2, "B", 1.0), (8.6, 9.9, "L", 1.0), (8.6, 9.9, "R", 0.45), (9.9, 11.3, "L", 0.9),
+                (9.9, 11.3, "R", 0.4)],
+        # W-beam guardrails on road 8 where it runs on an embankment (Street View 2023): (km from, km to, side)
+        guardrails=[(16.35, 17.75, "B"), (17.75, 18.45, "L")],
+        # road profile: smooth (the user found lambda 100 + surface swells too bumpy, 2026-11-17): the Bakony
+        # setting, with real crests / dips that Street View confirmed kept at full height (profile_keep_km:
+        # km from, km to, lambda there)
+        profile_lambda=500.0, profile_pre_sigma=20.0,
+        profile_keep_km=[(1.2, 2.45, 60.0),      # Tosok: the climb to the church (223 m) and down to the rail bridge
+                         (3.95, 5.1, 60.0),      # after the level crossing: rise at km 4.45, then ~10 m down
+                         (7.0, 7.7, 80.0),       # crest before Kolontar
+                         (10.8, 12.0, 60.0),     # into Devecser: up to ~181 m, down to the Torna valley (~175 m)
+                         (16.2, 17.4, 80.0)],    # road 8: the dip below the 215 m crest
+        profile_ignore_km=[(2.45, 2.95)],        # rail bridge + embankment: road level, the data shows the ground
+        canopy_correction=True,
+        canopy_fix_km=[(8.7, 9.9)],     # the wood before Devecser: flat in Street View, +10 m in the radar data
+        bare_spread_m=10.0,        # the white outer face of the red-mud reservoir dams (Street View, km 5.2)
+        # open world: all streets of the towns and villages within the terrain are drivable (streets.py), with the
+        # houses, lots and landmarks along them; the terrain reaches 1 km from the loop (OSM area cache: 1.15 km)
+        open_streets=True, terrain_radius=1000.0,
+        # the whole town of Ajka (OSM boundary, Nominatim): every street drivable, terrain around all of them
+        open_areas=["ajka_boundary.json", "sarcsi_padrag_corridor.json", "urkut_kab_corridor.json"], street_lambda=400.0,
+        # street heights from Mapillary photo GPS altitudes (cache_ajka/mly_alt.json, mly_alt.py): Csikolegelo's
+        # hill is 8 m higher in Street View than in the 30 m elevation data
+        mly_altitude=True, snap_roundabouts=True,
+        city_centres=[(47.10753, 17.56138, 650.0)],          # Ajka Belvaros: 2-4 storey blocks, no village houses
+        # Parkerdo: the forest road to the Sarcsi-kut (Jokai ut, Jokaibanya, the hairpins, the spring: asphalt forestry
+        # road, "track" in OSM) and the Csinger valley road with its climb to the mining museum
+        forest_roads=(513098553, 513098552, 350341900, 244955089, 414711595, 414711590, 119580349, 369690214, 414711582,
+                      414711594, 369690216,
+                      672533090, 368260880, 74329077,      # the asphalt forestry road from Sarcsi-kut down to 7309
+                      371605644, 301607880, 112179497, 672533091, 1208695579, 684621315, 119580327, 672533089, 684621313, 889238368, 307937502, 684621312),   # Urkut - Kab-hegy - Sarcsi
+        touge=dict(name="Sarcsi touge", width=5.0, start=(5642.0, -2846.0), finish=(47.052352, 17.595971),
+                   ways=(244955092, 513098553, 513098552, 350341900, 244955089, 414711595, 414711590, 119580349, 369690214,
+                         414711582, 414711594, 369690216,
+                         326129367, 326129364, 97541581, 988506071, 80675686, 424576833,
+                         672533090, 368260880, 74329077,      # Sarcsi-kut - Padrag: forest road all the way
+                         371605644, 301607880, 112179497, 672533091, 1208695579, 684621315, 119580327, 672533089, 684621313, 889238368, 307937502, 684621312,
+                         369690212, 112179488, 308702992, 369690210, 307937496, 533313528),   # Urkut - Kab-hegy (the TV tower road) - Sarcsi
+                   # (Mapillary 2019: a narrow forestry road, no markings, grass and bushes at its edges)
+                   widths={**{k: 4.2 for k in (244955092, 513098553, 513098552, 350341900, 244955089, 414711595, 414711590,
+                                            119580349, 369690214, 414711582, 414711594, 369690216,
+                                            672533090, 368260880, 74329077, 112179497, 672533091, 684621312,
+                                            369690212, 112179488, 308702992, 369690210, 307937496, 533313528)},
+                                **{k: 3.6 for k in (371605644, 301607880, 1208695579, 684621315, 119580327, 672533089,
+                                                    684621313, 889238368, 307937502)}},
+                   # Jokaibanya: the old mine's gravel yard beside the road (x, y, radius)
+                   clearings=((6482.0, -4182.0, 52.0),),
+                   # the jog of the road at Jokaibanya: bigger and sharper (the driver's word, 2026-11-26)
+                   bends=((6450.0, -4186.0, 60.0, 2.2),),
+                   # the foot of it: Bartok Bela utca, Jokai ut and the Csinger road meet on the flat and run straight
+                   # for the first 300 m each (the driver's word; the elevation data had two humps there)
+                   level=((5642.0, -2846.0, 300.0),),
+                   route=(244955092, 513098553, 513098552, 350341900, 244955089, 414711595, 414711590, 119580349, 369690214,
+                          414711582, 414711594, 369690216)),
+        # places the driver knows (places.py): Szent Istvan u. 59 in Tosokberend - the yellow block of flats (ground
+        # floor + 3, three staircases, balconies, red tiled roof), its 14 garages between it and the next block, the
+        # slope down to them, the meadow; Kele u. 15 (family house, yard) and 15/A (small house, 2 parking places)
+        known_places=dict(block=dict(osm=173682730, name="Szent Istvan u. 59", levels=4, stairs=3, roof_pitch=32.0,
+                               balconies=True),
+                    access=dict(way=173682869, aisle=993136330, lot=173682868, front=7.5, garages=14,
+                                next_block=173682959),
+                    houses=[dict(osm=1173411574, name="15"), dict(ms=-1002327, name="15/A", small=True, parking=2)],
+                    yard=("15", "15/A"),
+                    # Ajka centre (the driver, Street View): the ten-storey towers D1, Y, Q, V1 (ground + 10), the
+                    # five-storey row along Fo ut from M1 to P (ground + 5), the post office (D3)
+                    # the point towers of Kossuth u. 10-14 (long shadows on the aerial photo, the driver's word)
+                    levels={269597673: 11, 269597659: 11, 269597667: 11, 269597618: 11,
+                            540610868: 11, 540610869: 11, 540610870: 11, 540610871: 11,
+                            276220451: 6, 276220395: 6, 276220391: 6, 276220414: 6, 276220409: 6, 276220417: 6,
+                            276220382: 6, 276220454: 6, 320460782: 2},
+                    # the lights at Fo ut / Petofi u. / Csingeri ut / Beke u.: a free right turn with an island from
+                    # the Tesco side into Petofi u., and from Csingeri ut into Beke u. (seen from above)
+                    slips=[dict(at=(47.106916, 17.563859), a=895048067, b=54203976, da=36.0, db=32.0, apex=16.0),
+                           dict(at=(47.106916, 17.563859), a=54145958, b=330378054, da=32.0, db=28.0, apex=15.0)]),
+        # the loop turns through these junctions on the corner, not cutting across it (Petofi u. -> Fo ut)
+        sharp_corners=[(47.106916, 17.563859, 7.5)],
+        # flat in Street View, humps of 1-2 m in the 30 m radar data (the blocks of flats): the centre round the
+        # lights of Fo ut / Petofi u. (lat, lon, radius m, blend m) - build_track.flat_zone_planes
+        flat_zones=[(47.106916, 17.563859, 300.0, 150.0)],
+        # the driver's cars (carmodels.py), in front of the garages of Szent Istvan u. 59, nose to the doors
+        # country roads inside Ajka's boundary: no lamps or footpaths, trees along them (the Padrag - Tosok road)
+        rural_ways=[98861840, 175586421, 175586423, 80675298,
+                    300347499, 244955102, 1237496688, 244955086, 294906726, 294906725],   # 7309 south of Padragkut
+        # the works road's bridge over the Padrag - Tosok road: the road runs under it in a cutting (the driver)
+        underpasses=[dict(bridge=424764399, road=98861840, depth=5.5, reach=75.0)],
+        # the hills on the horizon (Somlo to the west, the Kab-hegy to the south-east): a coarse backdrop this far out
+        backdrop_km=26.0,
+        # fuel stations' forecourts kept clear of trees (MOL by the Tesco, Shell, MPetrol) - (lat, lon, radius m)
+        clear_spots=[(47.112167, 17.555417, 38.0), (47.1135113, 17.5496404, 30.0), (47.1185271, 17.5460779, 32.0)],
+        # radio towers the driver knows: the top of Csikolegelo (the end of the gravel road above Lutra utca, a
+        # fenced compound on the aerial photo) - (lat, lon, height m)
+        radio_towers=[(47.0989356, 17.5775516, 45.0),
+                      (47.0490311, 17.6537089, 219.0),                 # Kab-hegyi TV-torony (OSM: steel lattice, 219 m)
+                      (47.0461897, 17.6567881, 133.0, "concrete")],   # the concrete radio tower beside it (133 m)
+        # at the Bodé roundabout (the driver: Coop Kft, the bread factory, the timber yard): the halls OSM lacks
+        extra_buildings=[dict(name="Bode, hall", building="industrial", levels=2,
+                              poly=[(47.0941041, 17.564904), (47.0942502, 17.5655401), (47.0939241, 17.5656627),
+                                    (47.0937859, 17.5650381)]),
+                         dict(name="Bode, hall annex", building="industrial", levels=2,
+                              poly=[(47.0943076, 17.5655401), (47.0943128, 17.5658926), (47.094125, 17.5659577),
+                                    (47.0940728, 17.5656435)])],
+        my_cars=dict(at="garages", cars=("superb", "octavia", "a6", "gs300", "is200")),
+        water=True,                # lakes and streams with beds, water and culverts (water.py)
+        town_extras=True,          # roundabouts, main-road junction arms, pylons, chimneys, tanks... (town_extras.py)
+        # point-to-point sprints on the loop (the driver): from the last house of Tosok to the start of Devecser
+        sprints=[dict(name="Tosokberend - Devecser", start=(47.09051, 17.532725), finish=(47.104639, 17.440337),
+                      finish_back_m=650.0)],
+        # start layouts (name, lat, lon): on the route, in driving order
+        starts=[("Ajka", 47.104707, 17.558652), ("Ajka-Tosokberend", 47.097497, 17.538845),
+                ("Kolontar", 47.085300, 17.474900), ("Devecser", 47.104639, 17.440337),
+                ("Devecser road 8", 47.114227, 17.457677), ("Road 8 Ajka junction", 47.138081, 17.528416),
+                ("Bakonygyepes", 47.134115, 17.546780), ("Ajka Fo ut", 47.116847, 17.546708)],
+    ),
+}
+if NAME not in TRACKS:
+    raise SystemExit("unknown TRACK %r (have: %s)" % (NAME, ", ".join(TRACKS)))
+T = TRACKS[NAME]
+CACHE = os.path.join(HERE, "cache" if NAME == "bakony" else "cache_" + NAME)
+OUT = os.path.join(HERE, "out" if NAME == "bakony" else "out_" + NAME)

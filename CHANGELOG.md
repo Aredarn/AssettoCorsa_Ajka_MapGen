@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v72** (2026-11-26 23:06): Storeys of the point towers applied; fuel station forecourts clear of trees.
 - **v71** (2026-11-26 22:30): Urkut - Kab-hegy - Sarcsi forest roads (the TV tower road, gravel B-nyiladek); the Kab-hegy TV tower and the concrete radio tower; fuel stations (Shell, MOL, MPetrol) and the bus station rebuilt; point towers from their shadows.
 - **v70** (2026-11-26 21:06): The Sarcsi - Padrag forest road (asphalt forestry road down to 7309, on to Padragkut).
 - **v69** (2026-11-26 20:27): Landmarks: Savhaz, town hall, VMK, Kossuth school, hospital with helipad, ice rink, McDonald's, Kispiac; flashing red lights on the radio towers; distant hills (Somlo, Kab-hegy); the Padrag - Tosok road as a country road (no lamps or footpaths, trees); layouts: sprint Tosokberend - Devecser and the Sarcsi touge (A to B).

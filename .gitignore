@@ -1,0 +1,23 @@
+# secrets - never commit
+mapillary_token.txt
+token.txt
+*token*.txt
+
+# downloaded / generated data (OSM, DEM, aerial measuring tiles, Mapillary, caches)
+cache/
+cache_*/
+# build outputs: blend files, kn5, zips, installed backups, logs, renders
+out/
+out_*/
+*.blend
+*.blend1
+*.kn5
+*.zip
+*.log
+# generated and downloaded textures and assets (ambientCG / Poly Haven downloads, rendered sprites)
+textures/
+assets/
+# third-party code kept locally (licences checked separately)
+vendor/
+__pycache__/
+*.pyc

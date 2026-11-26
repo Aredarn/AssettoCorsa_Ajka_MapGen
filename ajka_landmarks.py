@@ -1,0 +1,556 @@
+"""Ajka's landmarks as they stand (aerial photo, Street View, the driver's word), instead of the generic house:
+  Savhaz (gallery-access slab, ground + 9, flat roof), the town hall (Varosi Onkormanyzat, opposite the Savhaz by the
+  big car park), the VMK (cultural centre behind it: white, ribbon windows, brick base - not in OSM, traced), the
+  Kossuth school (yellow, two tall storeys, pediment over the entrance, brown roof), the hospital (main block ground + 7,
+  wings, helipad), the ice rink (barrel-vault silver hall), McDonald's (OSM has only the plot), the Kispiac market.
+    handles(osm_id) / build_building(B, osm_id, P, tags) - from detail_build.houses
+    build_extras(B, elements, to_local)                   - the ones OSM has no building for
+    make_textures(tex_dir), MATS                          - their materials (det_lm_*)"""
+import math
+
+import numpy as np
+
+# osm way id -> spec
+SPECS = {
+    276220372: dict(kind="gallery", levels=10, name="Savhaz"),
+    276220373: dict(kind="office", levels=6, tile="lm_office", name="Varosi Onkormanyzat"),
+    172545054: dict(kind="school", levels=2, name="Kossuth epulet"),
+    268943874: dict(kind="office", levels=8, tile="lm_hosp", stair=True, name="korhaz fo"),
+    268943903: dict(kind="office", levels=4, tile="lm_hosp"),
+    268943982: dict(kind="office", levels=4, tile="lm_hosp"),
+    268944008: dict(kind="office", levels=3, tile="lm_hosp"),
+    268944037: dict(kind="office", levels=3, tile="lm_hosp"),
+    962862344: dict(kind="vault", name="Jegcsarnok"),
+    1531381178: dict(kind="mcd", name="McDonald's"),
+    269170183: dict(kind="busstation"),
+    # fuel stations (aerial photo: OSM's outline is the canopy; the shop beside it is a flat box)
+    173190589: dict(kind="canopy", brand="shell"),
+    172706988: dict(kind="canopy", brand="mol"),
+    895037811: dict(kind="canopy", brand="mpetrol", shop=True),
+    173190590: dict(kind="shop", brand="shell"),
+    172706985: dict(kind="shop", brand="mol"),
+    # point towers by their shadows on the aerial photo: ground + 9 (long blocks stay 4-6, the driver)
+    320460805: dict(kind="levels", levels=11),
+    540610875: dict(kind="levels", levels=11),
+}
+# the stations whose generic canopy (landmarks.fuel_station) is replaced here: OSM node (lat, lon)
+FUEL_NODES = [(47.1135113, 17.5496404), (47.112167, 17.555417), (47.1185271, 17.5460779)]
+# point blocks of about six storeys (shadow ~17-20 m, Street View of Kohasz u.)
+SIX = (172568309, 172533826, 172839028, 172839067, 172533827, 172543820, 172533825, 172554918, 172533824, 172543819)
+for _i in SIX:
+    SPECS.setdefault(_i, dict(kind="levels", levels=6))
+
+
+def fuel_skip(to_local):
+    """local positions of the stations built here (landmarks.build_extras leaves them alone)"""
+    out = []
+    for la, lo in FUEL_NODES:
+        x, y = to_local(np.array([lo]), np.array([la]))
+        out.append(np.array([float(np.ravel(x)[0]), float(np.ravel(y)[0])]))
+    return out
+# traced on the aerial photo (lat, lon): the VMK - Nagy Laszlo Varosi Muvelodesi Kozpont (cinema, theatre, library)
+TRACED = [dict(kind="vmk", poly=[(47.105321, 17.5612888), (47.1054956, 17.561972), (47.105079, 17.5622117),
+                                 (47.1049081, 17.5615233)])]
+HELIPADS = [(4807.0, 238.0)]                     # local x, y (the H on the hospital lawn, aerial photo)
+KISPIAC = 1007405895
+MATS = ["lm_gallery", "lm_office", "lm_hosp", "lm_school", "lm_silver", "lm_mcd_dark", "lm_mcd_wood", "lm_red",
+        "lm_yellow", "lm_helipad", "lm_vmk", "lm_brick", "lm_glass", "lm_roof_brown", "lm_parapet", "beacon_red"]
+
+
+def handles(osm_id):
+    try:
+        return int(osm_id) in SPECS
+    except (TypeError, ValueError):
+        return False
+
+
+# ------------------------------------------------------------------ geometry
+def _ccw(P):
+    P = np.asarray(P, float)
+    if len(P) > 2 and np.allclose(P[0], P[-1]):
+        P = P[:-1]
+    a = 0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+    return P if a > 0 else P[::-1]
+
+
+def _wall(B, p0, p1, z0, z1, mat, tw, th, group="phys", u0=0.0, v0=0.0):
+    """a wall quad whose texture tiles every tw m along and th m up (floor tiles line up storey by storey)"""
+    L = float(np.hypot(*(np.asarray(p1) - p0)))
+    B.g.quad(mat, (p0[0], p0[1], z0), (p1[0], p1[1], z0), (p1[0], p1[1], z1), (p0[0], p0[1], z1),
+             uv=((u0 / tw, v0), ((u0 + L) / tw, v0), ((u0 + L) / tw, v0 + (z1 - z0) / th), (u0 / tw, v0 + (z1 - z0) / th)),
+             group=group)
+    return L
+
+
+def _cap(B, P, z, mat, tile=4.0, down=False):
+    import landmarks as LM
+    LM.flat_cap(B, P, z, mat, tile=tile, down=down)
+
+
+def _ground(B, P):
+    zg = np.array([B.ground(float(x), float(y)) for x, y in P])
+    return float(zg.min()) - 0.5, float(np.median(zg)) + 0.15
+
+
+def _prism(B, P, z_lo, floor, top, mat, tw, th, group="phys", base_mat="det_socle", parapet=0.9, roof="det_concrete"):
+    """walls on the footprint (a plinth to the ground), flat roof with a parapet"""
+    P = _ccw(P)
+    u = 0.0
+    for k in range(len(P)):
+        p0, p1 = P[k], P[(k + 1) % len(P)]
+        _wall(B, p0, p1, z_lo, floor + 0.3, base_mat, 2.7, 2.7, group, u)
+        u += _wall(B, p0, p1, floor + 0.3, top, mat, tw, th, group, u)
+        if parapet:
+            _wall(B, p0, p1, top, top + parapet, "det_lm_parapet", 3.0, 3.0, "vis")
+    _cap(B, P, top + (0.15 if parapet else 0.0), roof)
+    return P
+
+
+def _frame(P):
+    import detail_build as DB
+    c, a, b, th = DB.min_rect(P)
+    return np.asarray(c, float), a, b, th
+
+
+def _hip(B, c, th, a, b, z, pitch, over, mat):
+    """hip roof over the rectangle centre c, half sizes a (along th) >= b"""
+    import places as PL
+    u = np.array([math.cos(th), math.sin(th)])
+    v = np.array([-u[1], u[0]])
+    PL._hip_roof(B, c, u, v, a, b, z, pitch, over, mat=mat)
+
+
+# ------------------------------------------------------------------ the buildings
+def build_building(B, osm_id, P, tags):
+    sp = SPECS.get(int(osm_id))
+    if sp is None:
+        return False
+    P = _ccw(P)
+    try:
+        if sp["kind"] == "levels":
+            return False                                  # (only the storeys: handled by tags())
+        fn = {"gallery": _gallery, "office": _office, "school": _school, "vault": _vault, "mcd": _mcd,
+              "busstation": _busstation, "canopy": _canopy, "shop": _shop}[sp["kind"]]
+    except KeyError:
+        return False
+    ok = fn(B, P, sp)
+    if ok:
+        B.notes["ajka_landmarks"] = B.notes.get("ajka_landmarks", 0) + 1
+    return ok
+
+
+def _gallery(B, P, sp):
+    """the Savhaz: a long slab, open access galleries on the long side to the street (white slab edges, railings),
+    brown brick infill between, flat roof"""
+    z_lo, floor = _ground(B, P)
+    fh = 2.85
+    top = floor + 0.6 + sp["levels"] * fh
+    _prism(B, P, z_lo, floor, top, "det_lm_gallery", 3.0, fh)
+    # the galleries: on the long side nearest a road, every floor a slab 1.5 m out with a parapet
+    n = len(P)
+    L = [float(np.hypot(*(P[(i + 1) % n] - P[i]))) for i in range(n)]
+    longs = [i for i in range(n) if L[i] > 0.6 * max(L)]
+    mids = [(P[i] + P[(i + 1) % n]) / 2 for i in longs]
+    i = longs[int(np.argmin([B.road_dist(float(m[0]), float(m[1])) for m in mids]))]
+    p0, p1 = P[i], P[(i + 1) % n]
+    d = (p1 - p0) / L[i]
+    out = np.array([d[1], -d[0]])                     # outward for a ccw footprint
+    yaw = math.atan2(d[1], d[0])
+    mid = (p0 + p1) / 2 + out * 0.75
+    for f in range(1, sp["levels"]):
+        zf = floor + 0.6 + f * fh
+        B.g.box("det_lm_parapet", (mid[0], mid[1], zf - 0.22), (L[i] - 0.2, 1.5, 0.22), yaw=yaw)
+        a, b = p0 + out * 1.5, p1 + out * 1.5
+        _wall(B, a, b, zf, zf + 1.0, "det_lm_parapet", 3.0, 3.0, "vis")
+        _wall(B, b, a, zf, zf + 1.0, "det_lm_parapet", 3.0, 3.0, "vis")
+    # stair towers at both ends of the gallery
+    for e in (p0 + d * 2.0, p1 - d * 2.0):
+        c = e + out * 2.2
+        B.g.box("det_lm_parapet", (c[0], c[1], floor), (3.2, 3.0, top - floor + 1.2), yaw=yaw)
+    return True
+
+
+def _office(B, P, sp):
+    """flat-roofed block (town hall, hospital): storey bands with ribbon windows; the hospital's main block has its
+    glazed stair and lift tower at one end"""
+    z_lo, floor = _ground(B, P)
+    fh = 3.3
+    top = floor + 0.4 + sp["levels"] * fh
+    _prism(B, P, z_lo, floor, top, "det_" + sp.get("tile", "lm_office"), 3.6, fh)
+    if sp.get("stair"):
+        c, a, b, th = _frame(P)
+        u = np.array([math.cos(th), math.sin(th)])
+        q = c + u * (a + 3.0)
+        B.g.box("det_lm_glass", (q[0], q[1], floor), (6.0, 8.0, top - floor + 3.0), yaw=th)
+        # rooftop plant room
+        B.g.box("det_lm_parapet", (c[0], c[1], top), (min(2 * a, 18.0), min(2 * b, 9.0), 3.0), yaw=th)
+    return True
+
+
+def _school(B, P, sp):
+    """the Kossuth school: yellow plaster, two tall storeys over a raised ground floor, brown hip roof over each wing,
+    a classical pediment with four pilasters over the entrance on the street side"""
+    import detail_build as DB
+    z_lo, floor = _ground(B, P)
+    fh = 3.6
+    top = floor + 0.9 + sp["levels"] * fh
+    parts = DB.rect_parts(P) or [P]
+    for q in parts:
+        q = _ccw(q)
+        u = 0.0
+        for k in range(len(q)):
+            p0, p1 = q[k], q[(k + 1) % len(q)]
+            _wall(B, p0, p1, z_lo, floor + 0.9, "det_socle", 2.7, 2.7, "phys", u)
+            u += _wall(B, p0, p1, floor + 0.9, top, "det_lm_school", 3.2, fh, "phys", u)
+        c, a, b, th = _frame(q)
+        _hip(B, c, th, a, b, top, 33.0, 0.6, "det_lm_roof_brown")
+    # the entrance: the outline edge nearest a road
+    n = len(P)
+    mids = [(P[i] + P[(i + 1) % n]) / 2 for i in range(n)]
+    i = int(np.argmin([B.road_dist(float(m[0]), float(m[1])) for m in mids]))
+    p0, p1 = P[i], P[(i + 1) % n]
+    L = float(np.hypot(*(p1 - p0)))
+    d = (p1 - p0) / L
+    out = np.array([d[1], -d[0]])
+    w = min(14.0, L * 0.7)
+    cmid = (p0 + p1) / 2
+    a, b = cmid - d * w / 2 + out * 0.6, cmid + d * w / 2 + out * 0.6
+    yaw = math.atan2(d[1], d[0])
+    B.g.box("det_lm_school", ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, floor + 0.9), (w, 1.2, top - floor - 0.9), yaw=yaw)
+    zt = top + 0.3
+    apex = zt + w * 0.22
+    tuv = ((0, 0), (w / 3.2, 0), (w / 6.4, (apex - zt) / 3.6))
+    B.g.tri("det_lm_school", (a[0], a[1], zt), (b[0], b[1], zt), (cmid[0] + out[0] * 1.2, cmid[1] + out[1] * 1.2, apex), tuv)
+    B.g.tri("det_lm_school", (b[0], b[1], zt), (a[0], a[1], zt), (cmid[0] + out[0] * 1.2, cmid[1] + out[1] * 1.2, apex), tuv)
+    B.g.box("det_lm_parapet", ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, top), (w + 0.4, 1.4, 0.3), yaw=yaw)
+    for k in range(4):
+        pp = a + d * (w * (0.12 + 0.253 * k)) + out * 0.7
+        B.g.box("det_lm_parapet", (pp[0], pp[1], floor + 0.9), (0.6, 0.4, top - floor - 0.9), yaw=yaw)
+    # steps and the school's name board
+    s = cmid + out * 2.2
+    B.g.box("det_concrete", (s[0], s[1], z_lo), (w * 0.6, 3.0, floor + 0.9 - z_lo), yaw=yaw, group="phys")
+    return True
+
+
+def _vault(B, P, sp):
+    """the ice rink: low walls, a silver barrel vault along the long axis, glazed entrance at one end"""
+    z_lo, floor = _ground(B, P)
+    c, a, b, th = _frame(P)
+    u = np.array([math.cos(th), math.sin(th)])
+    v = np.array([-u[1], u[0]])
+    wall_h = 6.0
+    rise = min(9.0, 0.45 * b)
+    zw = floor + wall_h
+    # walls on the bounding rectangle (the outline is a rectangle)
+    R = [c - u * a - v * b, c + u * a - v * b, c + u * a + v * b, c - u * a + v * b]
+    for k in range(4):
+        _wall(B, R[k], R[(k + 1) % 4], z_lo, zw, "det_clad_grey", 3.0, 3.0, "phys")
+    nseg = 16
+    ts = np.linspace(-1, 1, nseg + 1)
+    prof = [(t * b, zw + rise * (1 - t * t)) for t in ts]
+    for j in range(nseg):
+        (y0, z0), (y1, z1) = prof[j], prof[j + 1]
+        q00, q01 = c - u * (a + 0.4) + v * y0, c - u * (a + 0.4) + v * y1
+        q10, q11 = c + u * (a + 0.4) + v * y0, c + u * (a + 0.4) + v * y1
+        B.g.quad("det_lm_silver", (q00[0], q00[1], z0), (q10[0], q10[1], z0), (q11[0], q11[1], z1), (q01[0], q01[1], z1),
+                 uv=((0, j / nseg * 4), (2 * a / 4.0, j / nseg * 4), (2 * a / 4.0, (j + 1) / nseg * 4), (0, (j + 1) / nseg * 4)),
+                 group="phys")
+        # the end walls under the vault
+        for sgn in (-1, 1):
+            e0, e1 = c + u * a * sgn + v * y0, c + u * a * sgn + v * y1
+            m0, m1 = c + u * a * sgn + v * y0, c + u * a * sgn + v * y1
+            B.g.quad("det_clad_grey", (e0[0], e0[1], zw), (e1[0], e1[1], zw), (m1[0], m1[1], z1), (m0[0], m0[1], z0),
+                     double=True)
+    # entrance: glass front on the end nearer a road
+    ends = [c - u * a, c + u * a]
+    e = ends[int(np.argmin([B.road_dist(float(q[0]), float(q[1])) for q in ends]))]
+    sg = 1.0 if np.allclose(e, ends[1]) else -1.0
+    g0, g1 = e - v * b * 0.5 + u * sg * 0.08, e + v * b * 0.5 + u * sg * 0.08
+    B.g.quad("det_lm_glass", (g0[0], g0[1], floor), (g1[0], g1[1], floor), (g1[0], g1[1], floor + 4.5),
+             (g0[0], g0[1], floor + 4.5), double=True)
+    cc = e + u * sg * 2.5
+    B.g.box("det_lm_parapet", (cc[0], cc[1], floor + 4.5), (5.0, b * 1.1, 0.4), yaw=th)
+    return True
+
+
+def _mcd(B, P, sp):
+    """McDonald's: one storey, glass all round below, dark grey cladding with a wood-look band above, flat roof; a
+    tall red and yellow pylon by the drive-thru (no logo)"""
+    z_lo, floor = _ground(B, P)
+    P = _ccw(P)
+    u = 0.0
+    for k in range(len(P)):
+        p0, p1 = P[k], P[(k + 1) % len(P)]
+        _wall(B, p0, p1, z_lo, floor + 0.3, "det_socle", 2.7, 2.7, "phys", u)
+        _wall(B, p0, p1, floor + 0.3, floor + 3.0, "det_lm_glass", 3.0, 2.7, "phys", u)
+        _wall(B, p0, p1, floor + 3.0, floor + 4.0, "det_lm_mcd_wood", 2.0, 1.0, "phys", u)
+        u += _wall(B, p0, p1, floor + 4.0, floor + 5.2, "det_lm_mcd_dark", 3.0, 1.2, "phys", u)
+    _cap(B, P, floor + 5.2, "det_concrete")
+    # a taller box over the entrance (the brand's front) in red
+    c, a, b, th = _frame(P)
+    uu = np.array([math.cos(th), math.sin(th)])
+    q = c + uu * (a - 2.0)
+    B.g.box("det_lm_red", (q[0], q[1], floor + 3.0), (4.0, 2 * b + 0.4, 3.4), yaw=th)
+    # pylon: the plot corner farthest from the building's centre towards the road
+    best, bd = None, 1e9
+    for t in np.linspace(0, 2 * math.pi, 16, endpoint=False):
+        p = c + np.array([math.cos(t), math.sin(t)]) * (a + 9.0)
+        rd = B.road_dist(float(p[0]), float(p[1]))
+        if 2.5 < rd - B.hw < bd:
+            best, bd = p, rd - B.hw
+    if best is not None:
+        zg = B.ground(float(best[0]), float(best[1]))
+        B.g.box("det_lm_mcd_dark", (best[0], best[1], zg - 0.3), (0.7, 0.7, 12.3), yaw=th)
+        B.g.box("det_lm_red", (best[0], best[1], zg + 12.0), (2.6, 0.6, 2.6), yaw=th)
+        B.g.box("det_lm_yellow", (best[0], best[1], zg + 12.6), (1.8, 0.66, 1.4), yaw=th)
+    return True
+
+
+def tags(osm_id, tags_):
+    """storeys set here (point towers) as OSM tags for the generic block builder"""
+    sp = SPECS.get(int(osm_id)) if osm_id is not None else None
+    if sp and sp["kind"] == "levels":
+        t = dict(tags_)
+        t["building:levels"] = str(sp["levels"])
+        t["building"] = "apartments"
+        return t
+    return tags_
+
+
+def _canopy(B, P, sp):
+    """a filling-station canopy on the outline: white flat roof 5 m up, a fascia band in the brand's colours, posts,
+    pump islands along its long axis under it; a flat-roofed shop beside it where OSM has none"""
+    zg = np.array([B.ground(float(x), float(y)) for x, y in P])
+    z0 = float(np.median(zg))
+    zu, th = z0 + 5.0, 0.9
+    band = "det_fuel_%s" % sp.get("brand", "generic")
+    import landmarks as LM
+    LM.flat_cap(B, P, zu + th, "det_wall_white")
+    LM.flat_cap(B, P, zu, "det_wall_white", down=True)
+    for k in range(len(P)):
+        p0, p1 = P[k], P[(k + 1) % len(P)]
+        _wall(B, p0, p1, zu, zu + th, band, 6.0, th, "vis")
+        _wall(B, p1, p0, zu, zu + th, band, 6.0, th, "vis")
+    c, a, b, ang = _frame(P)
+    u = np.array([math.cos(ang), math.sin(ang)])
+    v = np.array([-u[1], u[0]])
+    na = max(2, int(2 * a / 9.0) + 1)
+    for i in np.linspace(-a + 2.0, a - 2.0, na):
+        for j in (-b * 0.45, b * 0.45):
+            q = c + u * i + v * j
+            B.g.box("det_clad_grey", (q[0], q[1], z0 - 0.3), (0.45, 0.45, zu - z0 + 0.35), yaw=ang, group="phys")
+    for j in np.linspace(-b * 0.5, b * 0.5, max(2, int(b / 3.5))):
+        q = c + v * j
+        B.g.box("det_concrete", (q[0], q[1], z0 - 0.1), (2 * a * 0.7, 1.2, 0.3), yaw=ang, group="phys")
+        for i in np.linspace(-a * 0.5, a * 0.5, max(2, int(a / 4.0))):
+            r = q + u * i
+            B.g.box("det_clad_grey", (r[0], r[1], z0 + 0.2), (0.8, 0.5, 1.8), yaw=ang, group="phys")
+            B.g.box(band, (r[0], r[1], z0 + 1.6), (0.84, 0.54, 0.35), yaw=ang)
+    if sp.get("shop"):
+        # the shop on the long side away from the nearest road
+        sides = [c + v * (b + 8.0), c - v * (b + 8.0)]
+        s = max(sides, key=lambda q: B.road_dist(float(q[0]), float(q[1])))
+        sgn = 1.0 if np.allclose(s, sides[0]) else -1.0
+        cs = c + v * sgn * (b + 1.5 + 5.5)
+        R = [cs + u * x_ + v * y_ for x_, y_ in ((-9, -5.5), (9, -5.5), (9, 5.5), (-9, 5.5))]
+        _shop(B, np.array(R), sp)
+    return True
+
+
+def _shop(B, P, sp):
+    """the station's shop: one storey, glass front, a band in the brand's colours, flat roof"""
+    P = _ccw(P)
+    z_lo, floor = _ground(B, P)
+    band = "det_fuel_%s" % sp.get("brand", "generic")
+    u0 = 0.0
+    n = len(P)
+    mids = [(P[i] + P[(i + 1) % n]) / 2 for i in range(n)]
+    front = int(np.argmin([B.road_dist(float(m[0]), float(m[1])) for m in mids]))
+    for k in range(n):
+        p0, p1 = P[k], P[(k + 1) % n]
+        _wall(B, p0, p1, z_lo, floor + 0.3, "det_socle", 2.7, 2.7, "phys", u0)
+        _wall(B, p0, p1, floor + 0.3, floor + 3.2, "det_lm_glass" if k == front else "det_wall_white", 3.0, 2.9, "phys", u0)
+        u0 += _wall(B, p0, p1, floor + 3.2, floor + 4.2, band, 4.0, 1.0, "phys", u0)
+    _cap(B, P, floor + 4.2, "det_concrete")
+    return True
+
+
+def _busstation(B, P, sp):
+    """the bus station (aerial photo, Street View): a long two-storey flat-roofed block, glazed waiting hall below,
+    a concrete platform roof on pillars along the side to the bays, raised platforms with kerbs under it"""
+    import landmarks as LM
+    P = _ccw(P)
+    z_lo, floor = _ground(B, P)
+    fh = 3.4
+    top = floor + 2 * fh
+    u0 = 0.0
+    for k in range(len(P)):
+        p0, p1 = P[k], P[(k + 1) % len(P)]
+        _wall(B, p0, p1, z_lo, floor + 0.3, "det_socle", 2.7, 2.7, "phys", u0)
+        _wall(B, p0, p1, floor + 0.3, floor + fh, "det_lm_glass", 3.0, 3.1, "phys", u0)
+        u0 += _wall(B, p0, p1, floor + fh, top, "det_lm_office", 3.6, 3.3, "phys", u0)
+        _wall(B, p0, p1, top, top + 0.8, "det_lm_parapet", 3.0, 3.0, "vis")
+    _cap(B, P, top + 0.1, "det_concrete")
+    c, a, b, th = _frame(P)
+    u = np.array([math.cos(th), math.sin(th)])
+    v = np.array([-u[1], u[0]])
+    sides = [c + v * (b + 6.0), c - v * (b + 6.0)]
+    s = min(sides, key=lambda q: B.road_dist(float(q[0]), float(q[1])))     # the bays are on the road side
+    sgn = 1.0 if np.allclose(s, sides[0]) else -1.0
+    cc = c + v * sgn * (b + 4.0)
+    LM.canopy(B, cc, th, 2 * a + 6.0, 7.0, floor + 4.2, 0.45, "det_concrete", "det_lm_parapet", posts=max(4, int(a / 3.0)),
+              post_mat="det_concrete")
+    for j in (2.0, 5.5):
+        q = c + v * sgn * (b + j)
+        B.g.box("det_concrete", (q[0], q[1], z_lo), (2 * a + 4.0, 1.4, floor + 0.2 - z_lo), yaw=th, group="phys")
+    k_, _ = LM.facing_edge(B, P)
+    p0, p1 = P[k_], P[(k_ + 1) % len(P)]
+    LM.sign_on_wall(B, p0, p1, top - 1.2, 0.9, 8.0, "det_sign_busstation", off=0.08)
+    return True
+
+
+# ------------------------------------------------------------------ extras
+def build_extras(B, elements, to_local):
+    n = 0
+    els = {(e.get("type"), e.get("id")): e for e in elements or ()}
+    for t in TRACED:
+        ll = np.asarray(t["poly"], float)
+        x, y = to_local(ll[:, 1], ll[:, 0])
+        P = _ccw(np.c_[np.ravel(x), np.ravel(y)])
+        if t["kind"] == "vmk":
+            z_lo, floor = _ground(B, P)
+            u = 0.0
+            for k in range(len(P)):
+                p0, p1 = P[k], P[(k + 1) % len(P)]
+                _wall(B, p0, p1, z_lo, floor + 0.3, "det_socle", 2.7, 2.7, "phys", u)
+                _wall(B, p0, p1, floor + 0.3, floor + 4.2, "det_lm_brick", 2.0, 2.0, "phys", u)
+                u += _wall(B, p0, p1, floor + 4.2, floor + 11.0, "det_lm_vmk", 4.0, 3.4, "phys", u)
+                _wall(B, p0, p1, floor + 11.0, floor + 11.8, "det_lm_parapet", 3.0, 3.0, "vis")
+            _cap(B, P, floor + 11.1, "det_concrete")
+            # solar panels on the roof (the aerial photo)
+            c = P.mean(0)
+            e = (P[1] - P[0]) / max(np.hypot(*(P[1] - P[0])), 1e-9)
+            yaw = math.atan2(e[1], e[0])
+            for i in range(-3, 4):
+                for j in range(-3, 4):
+                    q = c + e * i * 6.0 + np.array([-e[1], e[0]]) * j * 6.0
+                    if abs(i) + abs(j) <= 1:
+                        continue
+                    B.g.box("det_lm_glass", (q[0], q[1], floor + 11.15), (4.5, 1.6, 0.25), yaw=yaw)
+            n += 1
+    # McDonald's: OSM has its plot as amenity=fast_food (no building tag), the outline is the restaurant
+    e = els.get(("way", 1531381178))
+    if e and e.get("geometry"):
+        g = [p for p in e["geometry"] if p]
+        x, y = to_local(np.array([p["lon"] for p in g]), np.array([p["lat"] for p in g]))
+        P = np.c_[np.ravel(x), np.ravel(y)]
+        if _mcd(B, _ccw(P), SPECS[1531381178]):
+            n += 1
+    # helipad on the hospital lawn
+    for hx, hy in HELIPADS:
+        zg = B.ground(hx, hy)
+        B.g.box("det_concrete", (hx, hy, zg - 0.3), (22.0, 22.0, 0.36), group="phys")
+        B.g.quad("det_lm_helipad", (hx - 10, hy - 10, zg + 0.07), (hx + 10, hy - 10, zg + 0.07), (hx + 10, hy + 10, zg + 0.07),
+                 (hx - 10, hy + 10, zg + 0.07))
+        n += 1
+    # the Kispiac: an open market roof on posts over the plot, stall counters under it
+    e = els.get(("way", KISPIAC))
+    if e and e.get("geometry"):
+        g = [p for p in e["geometry"] if p]
+        x, y = to_local(np.array([p["lon"] for p in g]), np.array([p["lat"] for p in g]))
+        P = _ccw(np.c_[np.ravel(x), np.ravel(y)])
+        c, a, b, th = _frame(P)
+        uu, vv = np.array([math.cos(th), math.sin(th)]), np.array([-math.sin(th), math.cos(th)])
+        zg = B.ground(float(c[0]), float(c[1]))
+        for k in np.linspace(-a + 1.0, a - 1.0, max(2, int(a / 3.0) + 1)):
+            for s in (-1, 1):
+                q = c + uu * k + vv * s * (b - 0.4)
+                B.g.box("det_metal", (q[0], q[1], zg - 0.3), (0.15, 0.15, 3.3), yaw=th)
+        _hip(B, c, th, a + 0.8, b + 0.8, zg + 3.0, 20.0, 0.0, "det_roof_iron")
+        for k in np.linspace(-a + 2.0, a - 2.0, max(1, int(a / 2.5))):
+            q = c + uu * k
+            B.g.box("det_wood", (q[0], q[1], zg), (1.8, 1.0, 0.9), yaw=th)
+        n += 1
+    B.notes["ajka_landmark_extras"] = n
+
+
+def beacon(B, x, y, z, size=0.55):
+    """the red obstruction light on top of a radio tower (CSP: ext_config flashes det_beacon_red)"""
+    B.g.box("det_beacon_red", (x, y, z), (size, size, size * 0.8))
+
+
+# ------------------------------------------------------------------ textures
+def make_textures(tex_dir):
+    import os
+    from PIL import Image, ImageDraw, ImageFilter
+    rng = np.random.default_rng(1957)
+
+    def save(im, k):
+        im.save(os.path.join(tex_dir, "det_%s_diff.png" % k))
+
+    def noise(im, amp=8):
+        a = np.asarray(im, np.float32)
+        a += rng.normal(0, amp, a.shape[:2])[..., None]
+        return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+    S = 256
+    # gallery floor tile (3.0 m wide x 2.85 m high): white slab band at the bottom, brown brick, a window
+    im = Image.new("RGB", (S, S), (120, 78, 58))
+    d = ImageDraw.Draw(im)
+    for yy in range(0, S, 8):
+        for xx in range(-(yy // 8 % 2) * 8, S, 16):
+            d.rectangle((xx, yy, xx + 14, yy + 6), fill=tuple(int(v) for v in (128 + rng.integers(-12, 12), 82 + rng.integers(-8, 8), 60)))
+    d.rectangle((0, S - 34, S, S), fill=(228, 226, 220))
+    d.rectangle((60, 60, 196, 186), fill=(52, 64, 74))
+    d.rectangle((60, 60, 196, 66), fill=(210, 210, 205)); d.line((128, 60, 128, 186), fill=(200, 200, 198), width=4)
+    save(noise(im, 5), "lm_gallery")
+    # office / hospital floor tile (3.6 x 3.3 m): white band, a ribbon window
+    for k, wall, glass in (("lm_office", (232, 228, 214), (70, 92, 110)), ("lm_hosp", (238, 238, 236), (84, 112, 128)),
+                           ("lm_vmk", (240, 240, 236), (60, 74, 86))):
+        im = Image.new("RGB", (S, S), wall)
+        d = ImageDraw.Draw(im)
+        d.rectangle((0, 90, S, 200), fill=glass)
+        for xx in range(0, S, 64):
+            d.rectangle((xx, 90, xx + 4, 200), fill=(200, 200, 198))
+        d.rectangle((0, 196, S, 204), fill=(205, 205, 200))
+        save(noise(im, 4), k)
+    # school: yellow plaster, a tall window per 3.2 m bay
+    im = Image.new("RGB", (S, S), (226, 186, 92))
+    d = ImageDraw.Draw(im)
+    d.rectangle((80, 40, 176, 200), fill=(236, 232, 222))
+    d.rectangle((88, 48, 168, 192), fill=(56, 70, 82))
+    d.line((128, 48, 128, 192), fill=(236, 232, 222), width=5); d.line((88, 110, 168, 110), fill=(236, 232, 222), width=5)
+    d.rectangle((0, S - 18, S, S), fill=(205, 168, 84))
+    save(noise(im, 6), "lm_school")
+    # ribbed silver roof
+    im = Image.new("RGB", (S, S), (196, 200, 204))
+    d = ImageDraw.Draw(im)
+    for xx in range(0, S, 16):
+        d.rectangle((xx, 0, xx + 3, S), fill=(170, 174, 178))
+    save(noise(im, 3), "lm_silver")
+    for k, col in (("lm_mcd_dark", (58, 60, 62)), ("lm_red", (196, 22, 28)), ("lm_yellow", (255, 196, 0)),
+                   ("lm_parapet", (214, 212, 206)), ("lm_roof_brown", (112, 70, 52)), ("beacon_red", (255, 20, 10))):
+        save(noise(Image.new("RGB", (64, 64), col), 3), k)
+    im = Image.new("RGB", (S, 64), (150, 104, 64))
+    d = ImageDraw.Draw(im)
+    for xx in range(0, S, 12):
+        d.rectangle((xx, 0, xx + 8, 64), fill=(170, 118, 72))
+    save(noise(im, 6), "lm_mcd_wood")
+    im = Image.new("RGB", (S, S), (190, 98, 70))
+    d = ImageDraw.Draw(im)
+    for yy in range(0, S, 10):
+        for xx in range(-(yy // 10 % 2) * 12, S, 24):
+            d.rectangle((xx, yy, xx + 21, yy + 7), fill=(196 + int(rng.integers(-15, 15)), 104, 74))
+    save(noise(im, 4), "lm_brick")
+    im = Image.new("RGB", (S, S), (54, 70, 84))
+    d = ImageDraw.Draw(im)
+    for xx in range(0, S, 64):
+        d.rectangle((xx, 0, xx + 3, S), fill=(150, 156, 160))
+    d.rectangle((0, 0, S, 4), fill=(150, 156, 160))
+    save(im, "lm_glass")
+    # helipad: grey with a white circle and H
+    im = Image.new("RGB", (512, 512), (120, 122, 120))
+    d = ImageDraw.Draw(im)
+    d.ellipse((40, 40, 472, 472), outline=(245, 245, 245), width=22)
+    d.rectangle((170, 140, 210, 372), fill=(245, 245, 245)); d.rectangle((302, 140, 342, 372), fill=(245, 245, 245))
+    d.rectangle((170, 236, 342, 276), fill=(245, 245, 245))
+    save(noise(im, 5).filter(ImageFilter.GaussianBlur(0.6)), "lm_helipad")
