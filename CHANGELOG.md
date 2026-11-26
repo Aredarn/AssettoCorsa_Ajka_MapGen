@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v62** (2026-11-26 10:41): The driver's five cars in front of the garages (first placement).
 - **v61** (2026-11-26 10:02): Szent Istvan u. 59 (yellow block, ground + 3, three staircases, balconies, 14 garages, the slope and meadow); Kele u. 15 and 15/A with the yard and parking places.
 - **v60** (2026-11-26 09:25): Railway level crossings rebuilt per road (the false crossing on Petofi utca removed, the one at the works added; Hungarian crossing kit: Andrew crosses, light signals, half barriers, countdown boards); the junction at the touge's foot level with straight legs; Sarcsi-kut FPS (far trees without shadows).
 - **v59** (2026-11-26 01:20): build of the map
