@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v70** (2026-11-26 21:06): The Sarcsi - Padrag forest road (asphalt forestry road down to 7309, on to Padragkut).
 - **v69** (2026-11-26 20:27): Landmarks: Savhaz, town hall, VMK, Kossuth school, hospital with helipad, ice rink, McDonald's, Kispiac; flashing red lights on the radio towers; distant hills (Somlo, Kab-hegy); the Padrag - Tosok road as a country road (no lamps or footpaths, trees); layouts: sprint Tosokberend - Devecser and the Sarcsi touge (A to B).
 - **v68** (2026-11-26 19:51): Build stopped (replaced by v69).
 - **v67** (2026-11-26 19:16): Street centre lines and widths measured on aerial photos; cycle paths beside a carriageway built as their own paths (7309 was 10.5 m wide); the Jokaibanya bend bigger; the works road's bridge over the Padrag - Tosok road (underpass); L/T/U blocks built wing by wing (the blocks behind the OMV); the halls at the Bode roundabout; the point towers of Kossuth u.; the radio tower on Csikolegelo.
