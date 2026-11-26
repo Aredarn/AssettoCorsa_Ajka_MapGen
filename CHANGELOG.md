@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v68** (2026-11-26 19:51): Build stopped (replaced by v69).
 - **v67** (2026-11-26 19:16): Street centre lines and widths measured on aerial photos; cycle paths beside a carriageway built as their own paths (7309 was 10.5 m wide); the Jokaibanya bend bigger; the works road's bridge over the Padrag - Tosok road (underpass); L/T/U blocks built wing by wing (the blocks behind the OMV); the halls at the Bode roundabout; the point towers of Kossuth u.; the radio tower on Csikolegelo.
 - **v66** (2026-11-26 15:05): The loop lies on the flat downtown plane too (the junction stood 1.5 m low).
 - **v65** (2026-11-26 14:37): Downtown round the lights made flat (the radar elevation data had 1-2 m humps there); collision split in the build itself.
