@@ -60,11 +60,18 @@ TRACED = [dict(kind="vmk", poly=[(47.105321, 17.5612888), (47.1054956, 17.561972
                                   (47.093871, 17.5632721), (47.0936738, 17.5632363), (47.0937024, 17.5627633),
                                   (47.093442, 17.5627376), (47.0934652, 17.5625015), (47.0937346, 17.5625276),
                                   (47.0937771, 17.5622397)])]
-HELIPADS = [(4807.0, 238.0)]                     # local x, y (the H on the hospital lawn, aerial photo)
+HELIPADS = [(4807.0, 238.0)]
+# Bode (the driver: A the bread factory, D the timber yard; aerial photo, local x, y): the bread factory's white
+# delivery vans in two rows nose to nose (x, y from, y to, yaw), the timber yard's stacks of sawn boards
+# (x from, x to, y from, y to, stack length along x, step along y)
+BAKERY_VANS = [(4929.5, -1699.0, -1724.0, math.pi), (4935.5, -1699.0, -1724.0, 0.0)]
+TIMBER_STACKS = [(4590.0, 4601.0, -1852.0, -1897.0, 6.0, 3.4), (4615.0, 4625.0, -1875.0, -1891.0, 5.0, 3.0),
+                 (4634.0, 4662.0, -1851.0, -1867.0, 5.0, 3.2), (4637.0, 4655.0, -1880.0, -1896.0, 5.0, 3.4),
+                 (4528.0, 4540.0, -1880.0, -1925.0, 5.5, 3.4)]                     # local x, y (the H on the hospital lawn, aerial photo)
 KISPIAC = 1007405895
 MATS = ["lm_gallery", "lm_office", "lm_hosp", "lm_school", "lm_silver", "lm_mcd_dark", "lm_mcd_wood", "lm_red",
         "lm_yellow", "lm_helipad", "lm_vmk", "lm_brick", "lm_glass", "lm_roof_brown", "lm_parapet", "beacon_red",
-        "lm_timber", "lm_porch", "lm_coop"]
+        "lm_timber", "lm_porch", "lm_coop", "lm_planks"]
 
 
 def handles(osm_id):
@@ -630,6 +637,27 @@ def build_extras(B, elements, to_local):
         elif t["kind"] == "coop":
             if _coop(B, P):
                 n += 1
+    # the bread factory's vans, the timber yard's board stacks (Bode)
+    try:
+        import cars as CR
+        for x_, y0_, y1_, yaw_ in BAKERY_VANS:
+            for y_ in np.arange(y0_, y1_ - 0.1, -2.5):
+                CR.car(B, (x_, float(y_)), yaw_, "van", 0)
+                n += 1
+        rng_ = np.random.default_rng(77)
+        for x0_, x1_, y0_, y1_, len_, step_ in TIMBER_STACKS:
+            for y_ in np.arange(y0_, y1_ + 0.1, -step_):
+                for x_ in np.arange(x0_ + len_ / 2, x1_ - len_ / 2 + 0.1, len_ + 1.2):
+                    if rng_.random() < 0.12:
+                        continue                                      # a gap where a stack has gone
+                    zg_ = B.ground(float(x_), float(y_))
+                    h_ = float(rng_.uniform(0.8, 1.8))
+                    wd_ = float(rng_.uniform(1.1, 1.4))
+                    B.g.box("det_wood", (x_, y_, zg_), (len_ * 0.9, wd_ + 0.1, 0.14), group="phys")
+                    B.g.box("det_lm_planks", (x_, y_, zg_ + 0.14), (len_, wd_, h_), tile=1.0, group="phys")
+                    n += 1
+    except Exception as e:  # noqa
+        print("[track] Bode vans / timber stacks failed:", e)
     try:
         build_barriers(B, elements, to_local)
     except Exception as e:  # noqa
@@ -747,6 +775,14 @@ def make_textures(tex_dir):
         fo = None
     d.text((256, 64), "COOP", fill=(255, 255, 255), font=fo, anchor="mm")
     save(im, "lm_coop")
+    # sawn boards stacked: pale pine faces with the board joints, darker end grain bands
+    im = Image.new("RGB", (S, S), (212, 180, 128))
+    d = ImageDraw.Draw(im)
+    for yy in range(0, S, 16):
+        d.line((0, yy, S, yy), fill=(150, 118, 74), width=2)
+        for xx in range(int(rng.integers(0, 40)), S, 64):
+            d.line((xx, yy, xx, yy + 16), fill=(170, 138, 92), width=1)
+    save(noise(im, 9), "lm_planks")
     im = Image.new("RGB", (S, S), (190, 98, 70))
     d = ImageDraw.Draw(im)
     for yy in range(0, S, 10):

@@ -2535,6 +2535,22 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             for x_, y_, r_ in _TG.clearings():                        # ... round a gravel yard
                 tcls[np.hypot(cen[:, 0] - x_, cen[:, 1] - y_) < 0.62 * r_] = 2
             log("touge: %d terrain triangles are woodland floor along it" % int(tw_f_.sum()))
+        if TC.T.get("wood_zones") and "tcd" in lu:
+            # woods with real trees off the loop (trackcfg wood_zones: lat, lon, radius m - the spoil heap), where
+            # the 10 m tree cover says wood; elsewhere that far out the forest is only the canopy texture
+            n_wz_ = 0
+            for la_, lo_, r_ in TC.T["wood_zones"]:
+                zx_, zy_ = to_m.transform(lo_, la_)
+                inz_ = np.nonzero(np.hypot(cen[:, 0] - (zx_ - ox), cen[:, 1] - (zy_ - oy)) < r_)[0]
+                if not len(inz_):
+                    continue
+                cov_ = landuse_build.sample_raster(lu, lu["tcd"], cen[inz_, 0], cen[inz_, 1]).astype(float)
+                w_ = cov_ >= 30.0
+                if st_idx is not None and NET_ is not None:
+                    w_ &= NET_.field_at(S_st, cen[inz_, :2]) > 2.1          # (grass beside the tracks)
+                tcls[inz_[w_]] = 1
+                n_wz_ += int(w_.sum())
+            log("wood zones: %d terrain triangles are woodland floor with trees" % n_wz_)
         forest_frac = float(inforest.mean())
         log("land use within 300 m of the road: %s" % ", ".join(
             "%s %.1f%%" % kv for kv in landuse_build.stats(lu, cen[:, :2], cdk, 300.0).items()))

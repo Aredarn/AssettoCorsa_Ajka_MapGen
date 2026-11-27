@@ -1942,6 +1942,7 @@ def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
     if net_ is not None:
         import roadnet as NET_
         walk = False                                   # the network draws the footpaths round the corners
+    poles_, links_ = [], set()
     for n, w in enumerate(S["ways"]):
         if w.get("rural") and len(w["P"]) >= 3:
             _rural_trees(B, S, w, n, near_loop)
@@ -1956,7 +1957,7 @@ def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
         half = w["w"] / 2
         side = 1.0 if (w["id"] % 2) else -1.0
         prev_pole = None
-        # poles
+        # poles (collected first, drawn below once the lines between them are known)
         for t in np.arange(lamp_every * 0.5, L[-1], lamp_every):
             k = int(min(np.searchsorted(L, t), len(P) - 1))
             # (behind the footpath, not in its middle)
@@ -1970,18 +1971,12 @@ def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
                 continue                               # not in a roundabout's mouth
             zg = B.ground(q[0], q[1])
             yaw = math.atan2(tng[k, 1], tng[k, 0])
-            B.g.box("det_concrete", (q[0], q[1], zg - 0.4), (0.24, 0.18, 9.0), yaw=yaw, tile=2.7)
-            B.g.box("det_metal", (q[0], q[1], zg + 8.1), (0.08, 1.6, 0.08), yaw=yaw, uv_full=True)   # cross arm
-            arm_end = q - nrm[k] * side * 1.3
-            B.g.box("det_metal", ((q[0] + arm_end[0]) / 2, (q[1] + arm_end[1]) / 2, zg + 6.6), (0.06, 1.3, 0.06),
-                    yaw=yaw, uv_full=True)
-            B.g.box("det_lamp", (arm_end[0], arm_end[1], zg + 6.45), (0.18, 0.45, 0.12), yaw=yaw, uv_full=True)
-            n_pole += 1
+            poles_.append((q.copy(), zg, nrm[k].copy(), yaw, side))
             # the overhead line to the previous pole of this street: three conductors on the cross arm, the black
             # bundle lower down (the poles stood unconnected)
-            if prev_pole is not None and 20.0 < float(np.hypot(*(q - prev_pole[0]))) < 62.0:
-                n_span += _span(B, prev_pole, (q.copy(), zg, nrm[k].copy()))
-            prev_pole = (q.copy(), zg, nrm[k].copy())
+            if prev_pole is not None and 20.0 < float(np.hypot(*(q - poles_[prev_pole][0]))) < 62.0:
+                links_.add((prev_pole, len(poles_) - 1))
+            prev_pole = len(poles_) - 1
         if not walk:
             continue
         # footpaths (towns only: within the town radius of a centre)
@@ -2009,8 +2004,50 @@ def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
                 F[dn] = F[dn][:, [0, 2, 1]]
                 B.g.add("det_concrete", V, F, UV, "vis")
                 n_walk += len(F) // 2
+    # OSM cuts a street into many short ways, and each way's poles were joined only among themselves: a lone pole
+    # on a short way, and the line broken where one way meets the next (Tosok, Csikolegelo: the driver). Ends of a
+    # line (and lone poles) join the nearest pole within 55 m; a pole left without any line is not built.
+    n_join = n_drop = 0
+    if poles_:
+        Q_ = np.array([p_[0] for p_ in poles_], float)
+        deg_ = np.zeros(len(poles_), np.int64)
+        for a_, b_ in links_:
+            deg_[a_] += 1
+            deg_[b_] += 1
+        for i_ in np.argsort(deg_, kind="stable"):
+            if deg_[i_] >= 2:
+                continue
+            d_ = np.hypot(Q_[:, 0] - Q_[i_, 0], Q_[:, 1] - Q_[i_, 1])
+            d_[i_] = 1e9
+            for j_ in np.argsort(d_)[:6]:
+                if d_[j_] > 55.0:
+                    break
+                if d_[j_] < 6.0 or (min(i_, j_), max(i_, j_)) in links_ or (max(i_, j_), min(i_, j_)) in links_:
+                    continue
+                if deg_[j_] >= 3:
+                    continue
+                links_.add((int(min(i_, j_)), int(max(i_, j_))))
+                deg_[i_] += 1
+                deg_[j_] += 1
+                n_join += 1
+                break
+        for i_, (q, zg, nv, yaw, side) in enumerate(poles_):
+            if deg_[i_] == 0:
+                n_drop += 1
+                continue
+            B.g.box("det_concrete", (q[0], q[1], zg - 0.4), (0.24, 0.18, 9.0), yaw=yaw, tile=2.7)
+            B.g.box("det_metal", (q[0], q[1], zg + 8.1), (0.08, 1.6, 0.08), yaw=yaw, uv_full=True)   # cross arm
+            arm_end = q - nv * side * 1.3
+            B.g.box("det_metal", ((q[0] + arm_end[0]) / 2, (q[1] + arm_end[1]) / 2, zg + 6.6), (0.06, 1.3, 0.06),
+                    yaw=yaw, uv_full=True)
+            B.g.box("det_lamp", (arm_end[0], arm_end[1], zg + 6.45), (0.18, 0.45, 0.12), yaw=yaw, uv_full=True)
+            n_pole += 1
+        for a_, b_ in links_:
+            n_span += _span(B, poles_[a_][:3], poles_[b_][:3])
     B.notes["street_poles"] = n_pole
     B.notes["street_pole_spans"] = n_span
+    B.notes["street_pole_lines_joined"] = n_join
+    B.notes["street_poles_alone_dropped"] = n_drop
     B.notes["footpath_m"] = int(n_walk * STEP)
 
 

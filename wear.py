@@ -20,8 +20,8 @@ SEED = 31
 
 
 def is_back(w):
-    if w.get("ring") or w["cls"] == "cycleway":
-        return False
+    if w.get("ring") or w["cls"] == "cycleway" or w.get("gravel"):
+        return False                            # (gravel tracks: no asphalt patches or potholes)
     if w.get("touge"):
         return w["w"] < 4.7                     # the narrow forestry road; the Csinger roads stay even
     return w["cls"] in BACK

@@ -165,12 +165,15 @@ TRACKS = {
         # at the Bodé roundabout (the driver: Coop Kft, the bread factory, the timber yard): the halls OSM lacks
         # Microsoft footprints under the landmarks built here (ajka_landmarks.TRACED: the Coop hall)
         drop_buildings=(-1002385,),
-        extra_buildings=[dict(name="Bode, hall", building="industrial", levels=2,
+        extra_buildings=[dict(name="Bode, kenyergyar", building="industrial", levels=2,     # A: the bread factory
                               poly=[(47.0941041, 17.564904), (47.0942502, 17.5655401), (47.0939241, 17.5656627),
                                     (47.0937859, 17.5650381)]),
                          dict(name="Bode, hall annex", building="industrial", levels=2,
                               poly=[(47.0943076, 17.5655401), (47.0943128, 17.5658926), (47.094125, 17.5659577),
                                     (47.0940728, 17.5656435)])],
+        # woods with real trees round the spoil heap (the driver: "forest round the meddo"; elsewhere this far from
+        # the loop a wood is only the canopy texture) - (lat, lon, radius m)
+        wood_zones=[(47.07625, 17.5648, 560.0)],
         my_cars=dict(at="garages", cars=("superb", "octavia", "a6", "gs300", "is200")),
         water=True,                # lakes and streams with beds, water and culverts (water.py)
         town_extras=True,          # roundabouts, main-road junction arms, pylons, chimneys, tanks... (town_extras.py)
