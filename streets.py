@@ -1944,7 +1944,7 @@ def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
         walk = False                                   # the network draws the footpaths round the corners
     poles_, links_ = [], set()
     for n, w in enumerate(S["ways"]):
-        if w.get("rural") and len(w["P"]) >= 3:
+        if w.get("rural") and not w.get("rural_notrees") and len(w["P"]) >= 3:
             _rural_trees(B, S, w, n, near_loop)
         if w.get("gravel") and w["id"] in forest_:
             continue                                   # a gravel forest track (the spoil heap): no lamps, no path

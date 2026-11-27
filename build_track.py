@@ -1124,16 +1124,26 @@ def open_region(areas, ll, to_m, ox, oy, log=print, cell=20.0, reach=220.0, clos
     import streets as _ST
     from PIL import Image as _Im, ImageDraw as _Dr
     rings = []
+    lines_, circles_ = [], []           # line corridors (lon/lat polylines, width m) and round village areas
     for fn in areas:
-        g = (load_json(os.path.join(CACHE_DIR, fn)) or {}).get("geojson")
+        d_ = load_json(os.path.join(CACHE_DIR, fn)) or {}
+        g = d_.get("geojson")
+        if d_.get("lines") or d_.get("circles"):
+            lines_ += [(np.asarray(l_, float), float(d_.get("width_m", 70.0))) for l_ in d_.get("lines") or ()]
+            circles_ += [tuple(c_) for c_ in d_.get("circles") or ()]
+            continue
         if not g:
             log("open area %s: no boundary file" % fn)
             continue
         rr = [g["coordinates"][0]] if g["type"] == "Polygon" else [p[0] for p in g["coordinates"]]
         rings += [np.asarray(r, float) for r in rr]
-    if not rings:
+    if not rings and not lines_ and not circles_:
         return None
-    allr = np.vstack(rings)
+    pts_ = list(rings) + [l_ for l_, _ in lines_]
+    for lo_, la_, r_ in circles_:
+        dlo_, dla_ = r_ / (111320.0 * math.cos(math.radians(la_))), r_ / 111320.0
+        pts_.append(np.array([[lo_ - dlo_, la_ - dla_], [lo_ + dlo_, la_ + dla_]]))
+    allr = np.vstack(pts_)
     bb = (float(allr[:, 0].min()) - 0.004, float(allr[:, 1].min()) - 0.003,
           float(allr[:, 0].max()) + 0.004, float(allr[:, 1].max()) + 0.003)
     _OA.extend(bb, log=log)
@@ -1143,7 +1153,7 @@ def open_region(areas, ll, to_m, ox, oy, log=print, cell=20.0, reach=220.0, clos
         X_, Y_ = to_m.transform(lonlat[:, 0], lonlat[:, 1])
         return np.c_[np.asarray(X_) - ox, np.asarray(Y_) - oy]
     lrings = [loc(r) for r in rings]
-    A = np.vstack(lrings)
+    A = np.vstack([loc(q_) for q_ in pts_])
     x0, y0 = A.min(0) - 1000.0
     x1, y1 = A.max(0) + 1000.0
     W, H = int((x1 - x0) / cell) + 1, int((y1 - y0) / cell) + 1
@@ -1151,6 +1161,11 @@ def open_region(areas, ll, to_m, ox, oy, log=print, cell=20.0, reach=220.0, clos
     dr = _Dr.Draw(im)
     for r in lrings:
         dr.polygon([tuple(q) for q in ((r - [x0, y0]) / cell)], fill=255)
+    for l_, w_ in lines_:
+        dr.line([tuple(q) for q in ((loc(l_) - [x0, y0]) / cell)], fill=255, width=max(1, int(round(w_ / cell))))
+    for lo_, la_, r_ in circles_:
+        c_ = (loc(np.array([[lo_, la_]]))[0] - [x0, y0]) / cell
+        dr.ellipse([c_[0] - r_ / cell, c_[1] - r_ / cell, c_[0] + r_ / cell, c_[1] + r_ / cell], fill=255)
     inb = np.asarray(im) > 0                          # row = y index (south at row 0 in this local frame)
 
     def cells(P):
@@ -1594,6 +1609,44 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                     if w_["id"] in rural_:                # no lamps, no footpaths, no kerbs - trees along them
                         w_["town"] = False
                         w_["rural"] = True
+                cc_ = TC.T.get("country_corridors")
+                if cc_:
+                    # the roads between the villages of the line corridors (east_corridor.json): country roads -
+                    # no lamps, footpaths or kerbs; the woods beside them come from the tree cover (wood_corridors)
+                    import matplotlib.path as _mpc
+                    tw_paths_, circ_ = [], []
+                    for fn_ in cc_.get("towns", ()):
+                        g_ = (load_json(os.path.join(CACHE_DIR, fn_)) or {}).get("geojson")
+                        if g_:
+                            for r_ in ([g_["coordinates"][0]] if g_["type"] == "Polygon" else [p_[0] for p_ in g_["coordinates"]]):
+                                r_ = np.asarray(r_, float)
+                                a_, b_ = to_m.transform(r_[:, 0], r_[:, 1])
+                                tw_paths_.append(_mpc.Path(np.c_[np.asarray(a_) - ox, np.asarray(b_) - oy]))
+                    for fn_ in cc_.get("files", ()):
+                        for lo_, la_, r_ in (load_json(os.path.join(CACHE_DIR, fn_)) or {}).get("circles") or ():
+                            a_, b_ = to_m.transform(lo_, la_)
+                            circ_.append((a_ - ox, b_ - oy, r_))
+                    n_cc_ = 0
+                    ids_cc_ = set(cc_.get("ways", ()))
+                    for w_ in S_["ways"]:
+                        if w_.get("rural") or w_.get("touge") or len(w_["P"]) < 2:
+                            continue
+                        if w_["id"] in ids_cc_:
+                            w_["town"] = False
+                            w_["rural"] = True
+                            w_["rural_notrees"] = True
+                            n_cc_ += 1
+                            continue
+                        m_ = w_["P"][len(w_["P"]) // 2]
+                        if any(p_.contains_point((float(m_[0]), float(m_[1]))) for p_ in tw_paths_):
+                            continue
+                        if any(math.hypot(m_[0] - cx_, m_[1] - cy_) < r_ + 60.0 for cx_, cy_, r_ in circ_):
+                            continue
+                        w_["town"] = False
+                        w_["rural"] = True
+                        w_["rural_notrees"] = True
+                        n_cc_ += 1
+                    log("open streets: %d pieces of country road between the villages of the corridors" % n_cc_)
                 if rural_:
                     log("open streets: %d pieces of country road (no lamps, footpaths, kerbs)" %
                         sum(1 for w_ in S_["ways"] if w_.get("rural")))
@@ -2551,6 +2604,42 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 tcls[inz_[w_]] = 1
                 n_wz_ += int(w_.sum())
             log("wood zones: %d terrain triangles are woodland floor with trees" % n_wz_)
+        if TC.T.get("wood_corridors") and "tcd" in lu:
+            # the same along the line corridors' roads (east_corridor.json: 7308, 73115, road 8 to Herend ...):
+            # real trees within `band` m of the roads where the tree cover says wood, not in the villages
+            from PIL import Image as _ImW, ImageDraw as _DrW
+            wc_ = TC.T["wood_corridors"]
+            band_, cl_ = float(wc_.get("band", 200.0)), 10.0
+            bx0_, by0_ = float(cen[:, 0].min()) - 10, float(cen[:, 1].min()) - 10
+            Wb_, Hb_ = int((float(cen[:, 0].max()) - bx0_) / cl_) + 2, int((float(cen[:, 1].max()) - by0_) / cl_) + 2
+            imw_ = _ImW.new("L", (Wb_, Hb_), 0)
+            drw_ = _DrW.Draw(imw_)
+            circ_w_ = []
+            for fn_ in wc_.get("files", ()):
+                d_ = load_json(os.path.join(CACHE_DIR, fn_)) or {}
+                for l_ in d_.get("lines") or ():
+                    l_ = np.asarray(l_, float)
+                    a_, b_ = to_m.transform(l_[:, 0], l_[:, 1])
+                    drw_.line([((xa_ - ox - bx0_) / cl_, (ya_ - oy - by0_) / cl_) for xa_, ya_ in zip(a_, b_)], fill=255,
+                              width=int(2 * band_ / cl_))
+                for lo_, la_, r_ in d_.get("circles") or ():
+                    a_, b_ = to_m.transform(lo_, la_)
+                    circ_w_.append((a_ - ox, b_ - oy, r_))
+            mw_ = np.asarray(imw_) > 0
+            ci_ = np.clip(((cen[:, 0] - bx0_) / cl_).astype(np.int64), 0, Wb_ - 1)
+            ri_ = np.clip(((cen[:, 1] - by0_) / cl_).astype(np.int64), 0, Hb_ - 1)
+            inw_ = mw_[ri_, ci_]
+            for cx_, cy_, r_ in circ_w_:
+                inw_ &= np.hypot(cen[:, 0] - cx_, cen[:, 1] - cy_) > r_
+            k_w_ = np.nonzero(inw_ & (tcls != 1))[0]
+            if len(k_w_):
+                cov_ = landuse_build.sample_raster(lu, lu["tcd"], cen[k_w_, 0], cen[k_w_, 1]).astype(float)
+                w_ = cov_ >= 30.0
+                if st_idx is not None and NET_ is not None:
+                    w_ &= NET_.field_at(S_st, cen[k_w_, :2]) > 2.1
+                tcls[k_w_[w_]] = 1
+                log("wood corridors: %d terrain triangles along the corridor roads are woodland floor with trees" %
+                    int(w_.sum()))
         forest_frac = float(inforest.mean())
         log("land use within 300 m of the road: %s" % ", ".join(
             "%s %.1f%%" % kv for kv in landuse_build.stats(lu, cen[:, :2], cdk, 300.0).items()))
