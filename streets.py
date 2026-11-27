@@ -392,6 +392,8 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
     seen = set()
     import trackcfg as TC_
     forest = set(TC_.T.get("forest_roads") or ())
+    way_w_ = {int(k): float(v) for k, v in (TC_.T.get("way_widths") or {}).items()}
+    gravel_ids_ = set(TC_.T.get("gravel_ways") or ())
     displace, aw = _aerial_fix(elements, to_local, log=log)
     # road bridges over another street (trackcfg "underpasses"): the deck is built on its own (deck()), the street
     # under it runs in a cutting (underpass_pins())
@@ -442,6 +444,8 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
             w0 = w
             w = float(np.clip(aw[e["id"]], max(3.0, 0.7 * w0), min(9.0, 1.4 * w0)))
             n_fix += 1
+        if e["id"] in way_w_:                         # the map's own widths (trackcfg way_widths: narrow tracks)
+            w = float(way_w_[e["id"]])
         if ring:
             # a roundabout's circulatory carriageway: one wide lane, and it has priority over every arm
             w, prio = RING_W, RING_PRIO
@@ -466,7 +470,7 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
                 if not (on_loop[a:b + 1].all()):
                     gravel_ = t.get("surface") in ("gravel", "fine_gravel", "compacted", "ground", "dirt", "unpaved") or \
                         (t.get("highway") == "track" and t.get("surface") != "asphalt" and
-                         t.get("tracktype") in ("grade2", "grade3", "grade4", "grade5"))
+                         t.get("tracktype") in ("grade2", "grade3", "grade4", "grade5")) or e["id"] in gravel_ids_
                     ways.append(dict(P=Q, w=w, prio=prio, id=int(e["id"]), cls=cls, ring=ring, gravel=bool(gravel_),
                                      oneway=t.get("oneway") == "yes" or ring, name=t.get("name", ""),
                                      service=t.get("service", "") if cls == "service" else "",

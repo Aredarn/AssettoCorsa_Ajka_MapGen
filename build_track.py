@@ -502,6 +502,94 @@ def flat_zone_planes(dem_at, zones, log=print):
     return out
 
 
+def dem_patch_grids(dem_at, patches, to_m, ox, oy, log=print, cell=5.0):
+    """trackcfg "dem_patches": places where the 30 m Terrarium data (SRTM, 2000) misses a landform that the
+    Copernicus GLO-30 surface model (TanDEM-X, 2011-15, cache_ajka/glo30/N47E017.tif) shows - the Jokai mine's
+    spoil heaps (Terrarium 4-8 m, GLO-30 20-35 m high, the driver: "brutally steep"). Inside the OSM outline (plus
+    `blend` m) the height becomes GLO-30's, levelled to Terrarium on a ring around it, so the edges meet.
+    -> [(x0, y0, cell, delta (H, W))] local, added to the elevation data"""
+    from PIL import Image as _Im
+    out = []
+    if not patches:
+        return out
+    tif = os.path.join(CACHE_DIR, "glo30", "N47E017.tif")
+    if not os.path.exists(tif):
+        log("dem patches: no GLO-30 tile (%s), skipped" % tif)
+        return out
+    G = np.asarray(_Im.open(tif), np.float32)
+    to_ll_ = __import__("pyproj").Transformer.from_crs(32633, 4326, always_xy=True)
+
+    def glo(px, py):
+        lo, la = to_ll_.transform(px + ox, py + oy)
+        fx, fy = (np.asarray(lo) - 17.0) * 3600 - 0.5, (48.0 - np.asarray(la)) * 3600 - 0.5
+        i0, j0 = np.floor(fx).astype(np.int64), np.floor(fy).astype(np.int64)
+        u, v = fx - i0, fy - j0
+        return (G[j0, i0] * (1 - u) * (1 - v) + G[j0, i0 + 1] * u * (1 - v) + G[j0 + 1, i0] * (1 - u) * v +
+                G[j0 + 1, i0 + 1] * u * v)
+    els = {}
+    for fn in ("osm_area.json", "town_osm.json"):
+        for e in (load_json(os.path.join(CACHE_DIR, fn)) or {}).get("elements", []):
+            els[(e.get("type"), e.get("id"))] = e
+    import matplotlib.path as _mp
+    for pt in patches:
+        e = els.get(("way", int(pt["osm"])))
+        g = [p for p in ((e or {}).get("geometry") or []) if p]
+        if len(g) < 4:
+            log("dem patch %s: outline not in the data" % pt.get("osm"))
+            continue
+        a_, b_ = to_m.transform([p["lon"] for p in g], [p["lat"] for p in g])
+        P = np.c_[np.asarray(a_) - ox, np.asarray(b_) - oy]
+        bl = float(pt.get("blend", 40.0))
+        x0, y0 = P.min(0) - bl - 100.0
+        x1, y1 = P.max(0) + bl + 100.0
+        xs, ys = np.arange(x0, x1 + cell, cell), np.arange(y0, y1 + cell, cell)
+        GX, GY = np.meshgrid(xs, ys)
+        Q = np.c_[GX.ravel(), GY.ravel()]
+        ins = _mp.Path(P).contains_points(Q).reshape(GX.shape)
+        dist = np.full(GX.shape, 1e9)
+        for k in range(len(P) - 1):
+            p0, p1 = P[k], P[k + 1]
+            dd = p1 - p0
+            t = np.clip(((GX - p0[0]) * dd[0] + (GY - p0[1]) * dd[1]) / max(float(dd @ dd), 1e-9), 0, 1)
+            dist = np.minimum(dist, np.hypot(GX - p0[0] - t * dd[0], GY - p0[1] - t * dd[1]))
+        T_ = np.asarray(dem_at(GX.ravel(), GY.ravel()), float).reshape(GX.shape)
+        G_ = glo(GX.ravel(), GY.ravel()).reshape(GX.shape).astype(float)
+        ring = (~ins) & (dist > bl) & (dist < bl + 80.0)
+        bias = float(np.median((G_ - T_)[ring]))
+        w = np.where(ins, 1.0, 1.0 - smoothstep(dist / bl))
+        delta = (G_ - bias - T_) * w
+        sc = float(pt.get("scale", 1.0))              # relief above the hillside, scaled (1 = as GLO-30 has it)
+        if sc != 1.0:
+            # the hillside under the heap: a plane through the ring around it; the heap's height over it scaled
+            A_ = np.c_[GX[ring], GY[ring], np.ones(int(ring.sum()))]
+            cf = np.linalg.lstsq(A_, T_[ring], rcond=None)[0]
+            base = cf[0] * GX + cf[1] * GY + cf[2]
+            over_ = np.maximum(T_ + delta - base, 0.0)
+            delta = delta + over_ * (sc - 1.0) * w
+        out.append((float(x0), float(y0), cell, delta.astype(np.float32)))
+        top = T_ + delta
+        log("dem patch %s: GLO-30 over the outline (bias %.1f m): top %.1f m (Terrarium had %.1f), %.1f m over the "
+            "ring around it, steepest %.0f %%" % (pt["osm"], bias, float(top[ins].max()), float(T_[ins].max()),
+                                                 float(top[ins].max() - np.median(T_[ring])),
+                                                 100 * float(np.nanmax(np.hypot(*np.gradient(np.where(ins, top, np.nan), cell))))))
+    return out
+
+
+def dem_patch_z(px, py, z, grids):
+    for x0, y0, cell, D in grids:
+        H, W = D.shape
+        fx, fy = (px - x0) / cell, (py - y0) / cell
+        m = (fx >= 0) & (fy >= 0) & (fx < W - 1) & (fy < H - 1)
+        if not m.any():
+            continue
+        i0, j0 = np.floor(fx[m]).astype(np.int64), np.floor(fy[m]).astype(np.int64)
+        u, v = fx[m] - i0, fy[m] - j0
+        z = np.array(z, float, copy=True)
+        z[m] += (D[j0, i0] * (1 - u) * (1 - v) + D[j0, i0 + 1] * u * (1 - v) + D[j0 + 1, i0] * (1 - u) * v +
+                 D[j0 + 1, i0 + 1] * u * v)
+    return z
+
+
 def flatten_z(px, py, z, planes):
     """heights inside the flat zones replaced by their plane (smoothly over the blend ring)"""
     for fx, fy, R, B, a, b, c in planes:
@@ -1254,6 +1342,20 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         def dem_at(px, py):
             px_, py_ = np.asarray(px, float), np.asarray(py, float)
             return flatten_z(px_, py_, np.asarray(dem_raw_at(px, py), float), FLAT_)
+
+    # landforms the 30 m data misses (the spoil heaps): Copernicus GLO-30 there
+    try:
+        PATCH_ = dem_patch_grids(dem_at, TC.T.get("dem_patches"), to_m, ox, oy, log=log)
+    except Exception as e:  # noqa
+        log("dem patches skipped:", e)
+        PATCH_ = []
+    if PATCH_:
+        dem_unpatched_at = dem_at
+
+        def dem_at(px, py):
+            px_, py_ = np.atleast_1d(np.asarray(px, float)), np.atleast_1d(np.asarray(py, float))
+            z_ = dem_patch_z(px_.ravel(), py_.ravel(), np.asarray(dem_unpatched_at(px_, py_), float).ravel(), PATCH_)
+            return z_.reshape(np.shape(px)) if np.ndim(px) else float(z_[0])
 
     # ---- 3. road height profile
     z_raw = dem_at(x, y)

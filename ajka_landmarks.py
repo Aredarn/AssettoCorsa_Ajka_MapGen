@@ -32,6 +32,9 @@ SPECS = {
     # point towers by their shadows on the aerial photo: ground + 9 (long blocks stay 4-6, the driver)
     320460805: dict(kind="levels", levels=11),
     540610875: dict(kind="levels", levels=11),
+    # the Kaszino by the Kispiac (the driver; Mapillary 2019-20): one storey, white walls, a steep brown roof with
+    # little dark timber gables along the street side, a porch on red-brown posts along Sport utca
+    172546117: dict(kind="kaszino", name="Kaszino"),
 }
 # the stations whose generic canopy (landmarks.fuel_station) is replaced here: OSM node (lat, lon)
 FUEL_NODES = [(47.1135113, 17.5496404), (47.112167, 17.555417), (47.1185271, 17.5460779)]
@@ -50,11 +53,18 @@ def fuel_skip(to_local):
     return out
 # traced on the aerial photo (lat, lon): the VMK - Nagy Laszlo Varosi Muvelodesi Kozpont (cinema, theatre, library)
 TRACED = [dict(kind="vmk", poly=[(47.105321, 17.5612888), (47.1054956, 17.561972), (47.105079, 17.5622117),
-                                 (47.1049081, 17.5615233)])]
+                                 (47.1049081, 17.5615233)]),
+          # Coop Kft at the Bode roundabout (the driver: building B on the aerial photo): a two-storey hall, grey
+          # cladding, blue sheet roof, the shop front with its sign towards the car park
+          dict(kind="coop", poly=[(47.0940012, 17.5622769), (47.0939666, 17.5626178), (47.0939217, 17.5626157),
+                                  (47.093871, 17.5632721), (47.0936738, 17.5632363), (47.0937024, 17.5627633),
+                                  (47.093442, 17.5627376), (47.0934652, 17.5625015), (47.0937346, 17.5625276),
+                                  (47.0937771, 17.5622397)])]
 HELIPADS = [(4807.0, 238.0)]                     # local x, y (the H on the hospital lawn, aerial photo)
 KISPIAC = 1007405895
 MATS = ["lm_gallery", "lm_office", "lm_hosp", "lm_school", "lm_silver", "lm_mcd_dark", "lm_mcd_wood", "lm_red",
-        "lm_yellow", "lm_helipad", "lm_vmk", "lm_brick", "lm_glass", "lm_roof_brown", "lm_parapet", "beacon_red"]
+        "lm_yellow", "lm_helipad", "lm_vmk", "lm_brick", "lm_glass", "lm_roof_brown", "lm_parapet", "beacon_red",
+        "lm_timber", "lm_porch", "lm_coop"]
 
 
 def handles(osm_id):
@@ -130,7 +140,7 @@ def build_building(B, osm_id, P, tags):
         if sp["kind"] == "levels":
             return False                                  # (only the storeys: handled by tags())
         fn = {"gallery": _gallery, "office": _office, "school": _school, "vault": _vault, "mcd": _mcd,
-              "busstation": _busstation, "canopy": _canopy, "shop": _shop}[sp["kind"]]
+              "busstation": _busstation, "canopy": _canopy, "shop": _shop, "kaszino": _kaszino}[sp["kind"]]
     except KeyError:
         return False
     ok = fn(B, P, sp)
@@ -409,6 +419,183 @@ def _busstation(B, P, sp):
     return True
 
 
+def _gable(B, c, u, v, a, b, z, pitch, over, roof_mat, end_mat):
+    """gable roof over the rectangle (centre c, axes u v right-handed, ridge along u), eaves `over` m out; the
+    gable ends are vertical triangles over the end walls. -> ridge height above z"""
+    A_, Bv = a + over, b + over
+    h = Bv * math.tan(math.radians(pitch))
+    Z = lambda p, zz: (float(p[0]), float(p[1]), float(zz))                 # noqa: E731
+    E0, E1, E2, E3 = c - u * A_ - v * Bv, c + u * A_ - v * Bv, c + u * A_ + v * Bv, c - u * A_ + v * Bv
+    R0, R1 = c - u * A_, c + u * A_
+    sl = Bv / math.cos(math.radians(pitch))
+    L = 2 * A_
+    B.g.quad(roof_mat, Z(E0, z), Z(E1, z), Z(R1, z + h), Z(R0, z + h), uv=((0, 0), (L / 2.2, 0), (L / 2.2, sl / 2.2), (0, sl / 2.2)))
+    B.g.quad(roof_mat, Z(E2, z), Z(E3, z), Z(R0, z + h), Z(R1, z + h), uv=((0, 0), (L / 2.2, 0), (L / 2.2, sl / 2.2), (0, sl / 2.2)))
+    B.g.quad("det_soffit", Z(E1, z - 0.01), Z(E0, z - 0.01), Z(R0, z + h - 0.12), Z(R1, z + h - 0.12))
+    B.g.quad("det_soffit", Z(E3, z - 0.01), Z(E2, z - 0.01), Z(R1, z + h - 0.12), Z(R0, z + h - 0.12))
+    for sg in (-1, 1):
+        q = c + u * sg * a
+        p0, p1, pk = q - v * b, q + v * b, q
+        uvt = ((0, 0), (2 * b / 2.0, 0), (b / 2.0, h / 2.0))
+        B.g.tri(end_mat, Z(p0, z), Z(p1, z), Z(pk, z + h * b / Bv), uvt)
+        B.g.tri(end_mat, Z(p1, z), Z(p0, z), Z(pk, z + h * b / Bv), uvt)
+    return h
+
+
+def _rects(P):
+    """the footprint as right-angled wings (detail_build.rect_parts), each (centre, u, v, a, b) with a >= b"""
+    import detail_build as DB
+    parts = DB.rect_parts(P) or [P]
+    out = []
+    for R in parts:
+        c, a, b, th = DB.min_rect(np.asarray(R, float))
+        u = np.array([math.cos(th), math.sin(th)])
+        out.append((np.asarray(c, float), u, np.array([-u[1], u[0]]), a, b))
+    return out
+
+
+def _windows(B, p0, p1, z0, h, w, every, mat="det_window"):
+    e = p1 - p0
+    L = float(np.hypot(*e))
+    if L < w + 1.2:
+        return
+    d = e / L
+    nrm = np.array([d[1], -d[0]]) * 0.05
+    n = max(1, int((L - 1.0) / every))
+    for k in range(n):
+        s_ = (k + 0.5) * L / n
+        a = p0 + d * (s_ - w / 2) + nrm
+        b = p0 + d * (s_ + w / 2) + nrm
+        B.g.quad(mat, (a[0], a[1], z0), (b[0], b[1], z0), (b[0], b[1], z0 + h), (a[0], a[1], z0 + h))
+
+
+def _kaszino(B, P, sp):
+    """the Kaszino (Kispiac): one storey, white walls with windows, steep brown roof, little dark timber gables
+    along the street side, a porch on red-brown posts along the street"""
+    import landmarks as LM
+    P = _ccw(P)
+    z_lo, floor = _ground(B, P)
+    eave = floor + 3.3
+    u0 = 0.0
+    for k in range(len(P)):
+        p0, p1 = P[k], P[(k + 1) % len(P)]
+        _wall(B, p0, p1, z_lo, floor + 0.35, "det_socle", 2.7, 2.7, "phys", u0)
+        u0 += _wall(B, p0, p1, floor + 0.35, eave, "det_wall_white", 3.0, 3.0, "phys", u0)
+        _windows(B, p0, p1, floor + 0.95, 1.4, 1.2, 3.2)
+    kf, _ = LM.facing_edge(B, P)
+    f0, f1 = P[kf], P[(kf + 1) % len(P)]
+    fe = (f1 - f0) / max(np.hypot(*(f1 - f0)), 1e-9)
+    fn = np.array([fe[1], -fe[0]])                                  # outward, towards the street
+    fm = (f0 + f1) / 2
+    pitch = 40.0
+    rects = _rects(P)
+    near = int(np.argmin([abs(float((c - fm) @ fn)) + 0.3 * abs(float((c - fm) @ fe)) for c, u, v, a, b in rects]))
+    for i, (c, u, v, a, b) in enumerate(rects):
+        _gable(B, c, u, v, a, b, eave, pitch, 0.45, "det_lm_roof_brown", "det_lm_timber")
+        if i != near or abs(float(u @ fe)) < 0.8:
+            continue
+        sv = 1.0 if float(v @ fn) > 0 else -1.0
+        dz, hw = 1.7, 1.3
+        din = dz / math.tan(math.radians(pitch))
+        for s_ in np.arange(-a + 2.5, a - 2.0, 5.5):
+            q = c + u * s_ + v * sv * b
+            qb = c + u * s_ + v * sv * (b - din)
+            l_, r_ = q - u * hw, q + u * hw
+            Z = lambda p, zz: (float(p[0]), float(p[1]), float(zz))         # noqa: E731
+            uvt = ((0, 0), (1.3, 0), (0.65, 0.85))
+            B.g.tri("det_lm_timber", Z(l_, eave), Z(r_, eave), Z(q, eave + dz), uvt)
+            B.g.tri("det_lm_timber", Z(r_, eave), Z(l_, eave), Z(q, eave + dz), uvt)
+            for e0 in (l_, r_):
+                ex = e0 + (e0 - q) * 0.2
+                B.g.tri("det_lm_roof_brown", Z(ex, eave - 0.1), Z(q, eave + dz + 0.1), Z(qb, eave + dz + 0.1), uvt)
+                B.g.tri("det_lm_roof_brown", Z(q, eave + dz + 0.1), Z(ex, eave - 0.1), Z(qb, eave + dz + 0.1), uvt)
+    # the porch along the street side: posts 2.3 m out, a lean-to roof from the eaves
+    L = float(np.hypot(*(f1 - f0)))
+    out_ = 2.3
+    for s_ in np.linspace(0.4, L - 0.4, max(2, int(L / 2.8) + 1)):
+        q = f0 + fe * s_ + fn * out_
+        zq = B.ground(float(q[0]), float(q[1]))
+        B.g.box("det_lm_porch", (q[0], q[1], min(zq, floor) - 0.2), (0.16, 0.16, floor + 2.6 - min(zq, floor) + 0.2), yaw=math.atan2(fe[1], fe[0]))
+    a0, a1 = f0 + fn * 0.05, f1 + fn * 0.05
+    b0, b1 = f0 + fn * (out_ + 0.4), f1 + fn * (out_ + 0.4)
+    Z = lambda p, zz: (float(p[0]), float(p[1]), float(zz))                 # noqa: E731
+    B.g.quad("det_lm_roof_brown", Z(b0, floor + 2.55), Z(b1, floor + 2.55), Z(a1, eave - 0.05), Z(a0, eave - 0.05),
+             uv=((0, 0), (L / 2.2, 0), (L / 2.2, 1.2), (0, 1.2)), double=True)
+    B.g.quad("det_lm_porch", Z(b0, floor + 2.35), Z(b1, floor + 2.35), Z(b1, floor + 2.6), Z(b0, floor + 2.6), double=True,
+             uv=((0, 0), (L / 2.0, 0), (L / 2.0, 0.2), (0, 0.2)))
+    B.g.box("det_concrete", (fm[0] + fn[0] * out_ / 2, fm[1] + fn[1] * out_ / 2, floor - 0.3), (L, out_ + 0.6, 0.35),
+            yaw=math.atan2(fe[1], fe[0]), group="phys")
+    return True
+
+
+def _coop(B, P):
+    """Coop Kft (Bode): grey clad two-storey hall, low blue sheet roof, glazed shop front and sign"""
+    import landmarks as LM
+    P = _ccw(P)
+    z_lo, floor = _ground(B, P)
+    top = floor + 7.0
+    u0 = 0.0
+    for k in range(len(P)):
+        p0, p1 = P[k], P[(k + 1) % len(P)]
+        _wall(B, p0, p1, z_lo, floor + 0.3, "det_socle", 2.7, 2.7, "phys", u0)
+        u0 += _wall(B, p0, p1, floor + 0.3, top, "det_clad_grey", 3.0, 3.0, "phys", u0)
+        _windows(B, p0, p1, floor + 4.0, 1.2, 2.4, 6.0)
+    for c, u, v, a, b in _rects(P):
+        _gable(B, c, u, v, a, b, top, 8.0, 0.3, "det_clad_blue", "det_clad_grey")
+    k_, _ = LM.facing_edge(B, P)
+    p0, p1 = P[k_], P[(k_ + 1) % len(P)]
+    LM.sign_on_wall(B, p0, p1, floor + 0.3, 2.7, 8.0, "det_lm_glass", off=0.06)
+    LM.sign_on_wall(B, p0, p1, top - 2.3, 1.5, 6.0, "det_lm_coop", off=0.1)
+    return True
+
+
+def build_barriers(B, elements, to_local):
+    """trackcfg "barriers": a forestry barrier across a track (dict(way, at_m, open)): two posts at the edges, the
+    red-white boom - swung aside along the verge when open"""
+    import trackcfg as TC_
+    n = 0
+    els = {(e.get("type"), e.get("id")): e for e in elements or ()}
+    for bc in TC_.T.get("barriers") or ():
+        e = els.get(("way", int(bc["way"])))
+        g = [p for p in ((e or {}).get("geometry") or []) if p]
+        if len(g) < 2:
+            continue
+        x, y = to_local(np.array([p["lon"] for p in g]), np.array([p["lat"] for p in g]))
+        P = np.c_[np.ravel(x), np.ravel(y)]
+        w = 3.6
+        S = getattr(B, "S", None)
+        if S and S.get("ways"):                                   # the built street line (moved onto the photo)
+            pcs = [wy for wy in S["ways"] if int(wy.get("id", 0)) == int(bc["way"])]
+            if pcs:
+                wy = min(pcs, key=lambda q_: float(np.hypot(*(np.asarray(q_["P"])[0] - P[0]))))
+                Q = np.asarray(wy["P"], float)
+                if np.hypot(*(Q[-1] - P[0])) < np.hypot(*(Q[0] - P[0])):
+                    Q = Q[::-1]
+                P, w = Q, float(wy.get("w", w))
+        L = np.r_[0, np.cumsum(np.hypot(*np.diff(P, axis=0).T))]
+        s_ = min(float(bc.get("at_m", 10.0)), float(L[-1]) / 2)
+        q = np.array([np.interp(s_, L, P[:, 0]), np.interp(s_, L, P[:, 1])])
+        t = np.array([np.interp(s_ + 1, L, P[:, 0]) - np.interp(s_ - 1, L, P[:, 0]),
+                      np.interp(s_ + 1, L, P[:, 1]) - np.interp(s_ - 1, L, P[:, 1])])
+        t /= max(np.linalg.norm(t), 1e-9)
+        nv = np.array([-t[1], t[0]])
+        half = w / 2 + 0.7
+        hinge, catch = q + nv * half, q - nv * half
+        for p_ in (hinge, catch):
+            zp = B.ground(float(p_[0]), float(p_[1]))
+            B.g.box("det_metal", (p_[0], p_[1], zp - 0.4), (0.14, 0.14, 1.5), yaw=math.atan2(t[1], t[0]), group="phys")
+            B.g.box("det_rail_x", (p_[0], p_[1], zp + 1.1), (0.16, 0.16, 0.12), yaw=math.atan2(t[1], t[0]))
+        zh = B.ground(float(hinge[0]), float(hinge[1])) + 0.95
+        Lb = 2 * half
+        if bc.get("open", True):
+            m = hinge - t * (Lb / 2)                               # swung back along the verge, away from the track
+            B.g.box("det_rail_x", (m[0], m[1], zh), (Lb, 0.1, 0.1), yaw=math.atan2(t[1], t[0]), uv_full=True)
+        else:
+            B.g.box("det_rail_x", (q[0], q[1], zh), (0.1, Lb, 0.1), yaw=math.atan2(t[1], t[0]), uv_full=True, group="phys")
+        n += 1
+    B.notes["barriers"] = n
+
+
 # ------------------------------------------------------------------ extras
 def build_extras(B, elements, to_local):
     n = 0
@@ -438,6 +625,13 @@ def build_extras(B, elements, to_local):
                         continue
                     B.g.box("det_lm_glass", (q[0], q[1], floor + 11.15), (4.5, 1.6, 0.25), yaw=yaw)
             n += 1
+        elif t["kind"] == "coop":
+            if _coop(B, P):
+                n += 1
+    try:
+        build_barriers(B, elements, to_local)
+    except Exception as e:  # noqa
+        print("[track] barriers failed:", e)
     # McDonald's: OSM has its plot as amenity=fast_food (no building tag), the outline is the restaurant
     e = els.get(("way", 1531381178))
     if e and e.get("geometry"):
@@ -535,6 +729,22 @@ def make_textures(tex_dir):
     for xx in range(0, S, 12):
         d.rectangle((xx, 0, xx + 8, 64), fill=(170, 118, 72))
     save(noise(im, 6), "lm_mcd_wood")
+    # dark timber boards of the Kaszino's gables, the red-brown porch posts, the Coop sign
+    im = Image.new("RGB", (S, S), (66, 44, 30))
+    d = ImageDraw.Draw(im)
+    for xx in range(0, S, 21):
+        d.rectangle((xx, 0, xx + 2, S), fill=(44, 28, 18))
+    save(noise(im, 6), "lm_timber")
+    save(noise(Image.new("RGB", (64, 64), (128, 52, 40)), 5), "lm_porch")
+    im = Image.new("RGB", (512, 128), (214, 26, 32))
+    d = ImageDraw.Draw(im)
+    try:
+        from PIL import ImageFont
+        fo = ImageFont.truetype("arialbd.ttf", 96)
+    except Exception:  # noqa
+        fo = None
+    d.text((256, 64), "COOP", fill=(255, 255, 255), font=fo, anchor="mm")
+    save(im, "lm_coop")
     im = Image.new("RGB", (S, S), (190, 98, 70))
     d = ImageDraw.Draw(im)
     for yy in range(0, S, 10):

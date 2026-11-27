@@ -84,7 +84,19 @@ TRACKS = {
         forest_roads=(513098553, 513098552, 350341900, 244955089, 414711595, 414711590, 119580349, 369690214, 414711582,
                       414711594, 369690216,
                       672533090, 368260880, 74329077,      # the asphalt forestry road from Sarcsi-kut down to 7309
-                      371605644, 301607880, 112179497, 672533091, 1208695579, 684621315, 119580327, 672533089, 684621313, 889238368, 307937502, 684621312),   # Urkut - Kab-hegy - Sarcsi
+                      371605644, 301607880, 112179497, 672533091, 1208695579, 684621315, 119580327, 672533089, 684621313, 889238368, 307937502, 684621312,   # Urkut - Kab-hegy - Sarcsi
+                      # the Jokai mine's spoil heap (meddohanyo): the gravel road from Jokai ut past it, the tracks up
+                      # and over the heap (the driver: "you can drive up it, brutally steep")
+                      243268437, 371609578, 816800192, 1507392427, 816800193, 816800194),
+        # gravel, not asphalt, and narrow: the spoil-heap road and tracks (aerial photo: pale gravel 3.5-4.5 m)
+        gravel_ways=(243268437, 371609578, 816800192, 1507392427, 816800193, 816800194),
+        way_widths={243268437: 4.5, 371609578: 3.6, 816800192: 3.6, 1507392427: 3.4, 816800193: 3.6, 816800194: 3.6},
+        # the spoil heaps: the 30 m Terrarium data has them 4-8 m high; Copernicus GLO-30 (TanDEM-X) 20-35 m with
+        # slopes near 50 % - its heights inside the OSM outlines, the relief over the hillside x1.4 (the 30 m data
+        # rounds a narrow heap off and the woods round it lift the ground; the driver: "brutally steep")
+        dem_patches=[dict(osm=816800186, blend=40.0, scale=1.4), dict(osm=816800185, blend=35.0, scale=1.4)],
+        # an open forestry barrier (red-white boom swung aside) where the track starts up the heap (the driver)
+        barriers=[dict(way=816800192, at_m=12.0, open=True)],
         touge=dict(name="Sarcsi touge", width=5.0, start=(5642.0, -2846.0), finish=(47.052352, 17.595971),
                    ways=(244955092, 513098553, 513098552, 350341900, 244955089, 414711595, 414711590, 119580349, 369690214,
                          414711582, 414711594, 369690216,
@@ -142,12 +154,14 @@ TRACKS = {
         # the hills on the horizon (Somlo to the west, the Kab-hegy to the south-east): a coarse backdrop this far out
         backdrop_km=26.0,
         # fuel stations' forecourts kept clear of trees (MOL by the Tesco, Shell, MPetrol) - (lat, lon, radius m)
-        clear_spots=[(47.112167, 17.555417, 38.0), (47.1135113, 17.5496404, 30.0), (47.1185271, 17.5460779, 32.0)],
+        clear_spots=[(47.112167, 17.555417, 38.0), (47.1135113, 17.5496404, 30.0), (47.1185271, 17.5460779, 32.0),
+                     (47.092, 17.5333333, 7.0)],          # the Tosok radio tower's compound
         # radio towers the driver knows: the top of Csikolegelo (the end of the gravel road above Lutra utca, a
         # fenced compound on the aerial photo) - (lat, lon, height m)
         radio_towers=[(47.0989356, 17.5775516, 45.0),
                       (47.0490311, 17.6537089, 219.0),                 # Kab-hegyi TV-torony (OSM: steel lattice, 219 m)
-                      (47.0461897, 17.6567881, 133.0, "concrete")],   # the concrete radio tower beside it (133 m)
+                      (47.0461897, 17.6567881, 133.0, "concrete"),    # the concrete radio tower beside it (133 m)
+                      (47.092, 17.5333333, 40.0)],    # the end of Tosok towards Kolontar, left (the driver's point)
         # at the Bodé roundabout (the driver: Coop Kft, the bread factory, the timber yard): the halls OSM lacks
         extra_buildings=[dict(name="Bode, hall", building="industrial", levels=2,
                               poly=[(47.0941041, 17.564904), (47.0942502, 17.5655401), (47.0939241, 17.5656627),
