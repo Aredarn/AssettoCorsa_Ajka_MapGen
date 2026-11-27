@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v76** (2026-11-27 22:44): Open world extended east: Ajka - Urkut (7308), Urkut - Szentgal - Herend (73115), road 8 to Herend with Kislod and Varoslod (73121/73122); Urkut, Kislod, Varoslod, Szentgal and Herend built whole; country roads between the villages with woods from the tree cover (380 km of streets, 15.2 M triangles).
 - **v75** (2026-11-27 19:43): Real 3D woods round the spoil heap (wood zones from Copernicus tree cover); Bode: the bread factory's white delivery vans and the timber yard's board stacks; no asphalt patches or potholes on gravel tracks; street power lines joined across OSM way pieces (lone unconnected poles in Tosok / Csikolegelo fixed).
 - **v74** (2026-11-27 17:56): Fixes to v73: the spoil-heap barrier moved to the foot of the track, no street lamps along the gravel forest tracks, the Microsoft building footprint under the Coop hall removed.
 - **v73** (2026-11-27 17:22): Jokai-mine spoil heap from Copernicus GLO-30 (relief x1.4, ~27 m, steep) with drivable gravel tracks over it and an open forestry barrier at the foot; Kaszino building at the Kispiac (white, timber gables, porch); Coop Kft hall at the Bode roundabout; radio tower at the Tosok end towards Kolontar.
