@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v78** (2026-11-28 00:30): Open world extended south-west: Ajka - Halimba - Szoc - Nyirad (7315) and Nyirad - Pusztamiske - Devecser (7317), the villages built whole; the roads leaving Nyirad end at closed barriers (south-west corner of the map). Built while the Copernicus tree-cover service timed out, so the woods come from OSM only: a test build, not meant for installing (pre-release).
 - **v77** (2026-11-27 23:34): Road 7308 Csingervolgy - Urkut (5.9 km inside Ajka's boundary) as a forest country road: real woods on both sides, no lamps, footpaths or kerbs. This commit also carries the code of v76 (the eastern open-world extension), which had been edited further before v76 was committed.
 - **v76** (2026-11-27 22:44): Open world extended east: Ajka - Urkut (7308), Urkut - Szentgal - Herend (73115), road 8 to Herend with Kislod and Varoslod (73121/73122); Urkut, Kislod, Varoslod, Szentgal and Herend built whole; country roads between the villages with woods from the tree cover (380 km of streets, 15.2 M triangles).
 - **v75** (2026-11-27 19:43): Real 3D woods round the spoil heap (wood zones from Copernicus tree cover); Bode: the bread factory's white delivery vans and the timber yard's board stacks; no asphalt patches or potholes on gravel tracks; street power lines joined across OSM way pieces (lone unconnected poles in Tosok / Csikolegelo fixed).

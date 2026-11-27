@@ -556,12 +556,45 @@ def _coop(B, P):
     return True
 
 
+def _barrier(B, P, s_, w, open_=True):
+    """a forestry barrier across the street line P at s_ m: two posts at the edges, the red-white boom (open: swung
+    back along the verge; closed: across, collidable, with concrete blocks beyond the posts so it cannot be passed)"""
+    L = np.r_[0, np.cumsum(np.hypot(*np.diff(P, axis=0).T))]
+    s_ = float(np.clip(s_, 1.0, max(float(L[-1]) - 1.0, 1.0)))
+    q = np.array([np.interp(s_, L, P[:, 0]), np.interp(s_, L, P[:, 1])])
+    t = np.array([np.interp(s_ + 1, L, P[:, 0]) - np.interp(s_ - 1, L, P[:, 0]),
+                  np.interp(s_ + 1, L, P[:, 1]) - np.interp(s_ - 1, L, P[:, 1])])
+    t /= max(np.linalg.norm(t), 1e-9)
+    nv = np.array([-t[1], t[0]])
+    yaw = math.atan2(t[1], t[0])
+    half = w / 2 + 0.7
+    hinge, catch = q + nv * half, q - nv * half
+    for p_ in (hinge, catch):
+        zp = B.ground(float(p_[0]), float(p_[1]))
+        B.g.box("det_metal", (p_[0], p_[1], zp - 0.4), (0.14, 0.14, 1.5), yaw=yaw, group="phys")
+        B.g.box("det_rail_x", (p_[0], p_[1], zp + 1.1), (0.16, 0.16, 0.12), yaw=yaw)
+    zh = B.ground(float(hinge[0]), float(hinge[1])) + 0.95
+    Lb = 2 * half
+    if open_:
+        m = hinge - t * (Lb / 2)                                   # swung back along the verge, away from the track
+        B.g.box("det_rail_x", (m[0], m[1], zh), (Lb, 0.1, 0.1), yaw=yaw, uv_full=True)
+    else:
+        B.g.box("det_rail_x", (q[0], q[1], zh), (0.1, Lb, 0.1), yaw=yaw, uv_full=True, group="phys")
+        for sg in (-1, 1):                                         # concrete road blocks beyond the posts
+            for k in range(3):
+                c_ = q + nv * sg * (half + 1.0 + k * 2.1)
+                zc = B.ground(float(c_[0]), float(c_[1]))
+                B.g.box("det_concrete", (c_[0], c_[1], zc - 0.2), (0.7, 2.0, 1.0), yaw=yaw, group="phys")
+
+
 def build_barriers(B, elements, to_local):
-    """trackcfg "barriers": a forestry barrier across a track (dict(way, at_m, open)): two posts at the edges, the
-    red-white boom - swung aside along the verge when open"""
+    """trackcfg "barriers": a forestry barrier across a track (dict(way, at_m, open)); trackcfg "closures":
+    (lat, lon, r) - the roads that leave the map there (cut at the edge of the open area: Nyirad, the south-west
+    corner) end at a closed barrier"""
     import trackcfg as TC_
     n = 0
     els = {(e.get("type"), e.get("id")): e for e in elements or ()}
+    S = getattr(B, "S", None)
     for bc in TC_.T.get("barriers") or ():
         e = els.get(("way", int(bc["way"])))
         g = [p for p in ((e or {}).get("geometry") or []) if p]
@@ -572,7 +605,6 @@ def build_barriers(B, elements, to_local):
         if bc.get("from_end"):                                    # counted from the way's last node
             P = P[::-1]
         w = 3.6
-        S = getattr(B, "S", None)
         if S and S.get("ways"):                                   # the built street line (moved onto the photo)
             pcs = [wy for wy in S["ways"] if int(wy.get("id", 0)) == int(bc["way"])]
             if pcs:
@@ -581,28 +613,38 @@ def build_barriers(B, elements, to_local):
                 if np.hypot(*(Q[-1] - P[0])) < np.hypot(*(Q[0] - P[0])):
                     Q = Q[::-1]
                 P, w = Q, float(wy.get("w", w))
-        L = np.r_[0, np.cumsum(np.hypot(*np.diff(P, axis=0).T))]
-        s_ = min(float(bc.get("at_m", 10.0)), float(L[-1]) / 2)
-        q = np.array([np.interp(s_, L, P[:, 0]), np.interp(s_, L, P[:, 1])])
-        t = np.array([np.interp(s_ + 1, L, P[:, 0]) - np.interp(s_ - 1, L, P[:, 0]),
-                      np.interp(s_ + 1, L, P[:, 1]) - np.interp(s_ - 1, L, P[:, 1])])
-        t /= max(np.linalg.norm(t), 1e-9)
-        nv = np.array([-t[1], t[0]])
-        half = w / 2 + 0.7
-        hinge, catch = q + nv * half, q - nv * half
-        for p_ in (hinge, catch):
-            zp = B.ground(float(p_[0]), float(p_[1]))
-            B.g.box("det_metal", (p_[0], p_[1], zp - 0.4), (0.14, 0.14, 1.5), yaw=math.atan2(t[1], t[0]), group="phys")
-            B.g.box("det_rail_x", (p_[0], p_[1], zp + 1.1), (0.16, 0.16, 0.12), yaw=math.atan2(t[1], t[0]))
-        zh = B.ground(float(hinge[0]), float(hinge[1])) + 0.95
-        Lb = 2 * half
-        if bc.get("open", True):
-            m = hinge - t * (Lb / 2)                               # swung back along the verge, away from the track
-            B.g.box("det_rail_x", (m[0], m[1], zh), (Lb, 0.1, 0.1), yaw=math.atan2(t[1], t[0]), uv_full=True)
-        else:
-            B.g.box("det_rail_x", (q[0], q[1], zh), (0.1, Lb, 0.1), yaw=math.atan2(t[1], t[0]), uv_full=True, group="phys")
+        _barrier(B, P, float(bc.get("at_m", 10.0)), w, bc.get("open", True))
         n += 1
+    n_cl = 0
+    if TC_.T.get("closures") and S and S.get("ways"):
+        allp = np.vstack([np.c_[np.asarray(wy["P"], float), np.full(len(wy["P"]), i)] for i, wy in enumerate(S["ways"])])
+        for la_, lo_, r_ in TC_.T["closures"]:
+            cx, cy = to_local(np.array([lo_]), np.array([la_]))
+            c = np.array([float(np.ravel(cx)[0]), float(np.ravel(cy)[0])])
+            for i, wy in enumerate(S["ways"]):
+                Q = np.asarray(wy["P"], float)
+                if len(Q) < 3 or wy.get("cls") == "cycleway":
+                    continue
+                e = els.get(("way", int(wy.get("id", 0))))
+                g = [p for p in ((e or {}).get("geometry") or []) if p]
+                if len(g) < 2:
+                    continue
+                gx, gy = to_local(np.array([p["lon"] for p in g]), np.array([p["lat"] for p in g]))
+                if float(np.hypot(np.ravel(gx) - c[0], np.ravel(gy) - c[1]).max()) < r_ + 120.0:
+                    continue                                      # the OSM way stays in the village: not cut
+                for end in (0, -1):
+                    pe = Q[end]
+                    de = float(np.hypot(*(pe - c)))
+                    if de < r_ - 150.0 or de > r_ + 300.0:
+                        continue
+                    o_ = allp[allp[:, 2] != i]
+                    if len(o_) and float(np.hypot(o_[:, 0] - pe[0], o_[:, 1] - pe[1]).min()) < 12.0:
+                        continue                                  # another street goes on from here
+                    Pq = Q if end == 0 else Q[::-1]
+                    _barrier(B, Pq, 6.0, float(wy.get("w", 5.0)), open_=False)
+                    n_cl += 1
     B.notes["barriers"] = n
+    B.notes["closures"] = n_cl
 
 
 # ------------------------------------------------------------------ extras

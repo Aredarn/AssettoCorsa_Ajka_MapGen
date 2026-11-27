@@ -74,15 +74,21 @@ TRACKS = {
         # houses, lots and landmarks along them; the terrain reaches 1 km from the loop (OSM area cache: 1.15 km)
         open_streets=True, terrain_radius=1000.0,
         # the whole town of Ajka (OSM boundary, Nominatim): every street drivable, terrain around all of them
-        open_areas=["ajka_boundary.json", "sarcsi_padrag_corridor.json", "urkut_kab_corridor.json", "east_corridor.json"],
+        open_areas=["ajka_boundary.json", "sarcsi_padrag_corridor.json", "urkut_kab_corridor.json", "east_corridor.json",
+                    "sw_corridor.json"],
         street_lambda=400.0,
         # v76 (the driver): Ajka - Urkut (7308) and the village, Urkut - Szentgal - Herend (73115), road 8 from Ajka to
         # Herend with Kislod and Varoslod (73121 / 73122); Urkut, Kislod, Varoslod, Szentgal, Herend whole
         # (east_corridor.json: road lines 70 m wide + round village areas). Between the villages: country roads
         # with the woods of the tree cover 200 m either side
-        country_corridors=dict(files=["east_corridor.json"], towns=["ajka_boundary.json"],
+        country_corridors=dict(files=["east_corridor.json", "sw_corridor.json"], towns=["ajka_boundary.json"],
+                               circles=[(17.4364, 47.1041, 900.0)],          # Devecser (where 7317 starts)
                                ways=(310635016,)),      # 7308 Csingervolgy - Urkut: 5.9 km of forest, no houses
-        wood_corridors=dict(files=["east_corridor.json"], band=200.0),
+        wood_corridors=dict(files=["east_corridor.json", "sw_corridor.json"], band=200.0),
+        # v78 (the driver): Ajka - Halimba - Szoc - Nyirad (7315), Nyirad - Pusztamiske - Devecser (7317), the villages
+        # whole (sw_corridor.json); Nyirad is the south-west corner: the roads leaving it further end at a closed
+        # barrier (lat, lon, radius of the village area)
+        closures=[(47.00387, 17.45055, 720.0)],
         # street heights from Mapillary photo GPS altitudes (cache_ajka/mly_alt.json, mly_alt.py): Csikolegelo's
         # hill is 8 m higher in Street View than in the 30 m elevation data
         mly_altitude=True, snap_roundabouts=True,

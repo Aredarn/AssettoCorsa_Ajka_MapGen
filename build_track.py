@@ -1626,6 +1626,9 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                         for lo_, la_, r_ in (load_json(os.path.join(CACHE_DIR, fn_)) or {}).get("circles") or ():
                             a_, b_ = to_m.transform(lo_, la_)
                             circ_.append((a_ - ox, b_ - oy, r_))
+                    for lo_, la_, r_ in cc_.get("circles", ()):     # towns the corridors start in (Devecser)
+                        a_, b_ = to_m.transform(lo_, la_)
+                        circ_.append((a_ - ox, b_ - oy, r_))
                     n_cc_ = 0
                     ids_cc_ = set(cc_.get("ways", ()))
                     for w_ in S_["ways"]:
