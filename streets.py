@@ -1934,6 +1934,8 @@ def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
     n_pole = n_walk = n_span = 0
     zb = float(B.c.get("base", 0.0))
     rb_rings_f = {n_ for rb in S.get("rbs", ()) for n_ in rb["ring_ways"]}
+    import trackcfg as TCf_
+    forest_ = set(TCf_.T.get("forest_roads") or ())
     if S.get("rbs"):
         import roundabouts as RB_
     net_ = S.get("net")
@@ -1943,6 +1945,8 @@ def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
     for n, w in enumerate(S["ways"]):
         if w.get("rural") and len(w["P"]) >= 3:
             _rural_trees(B, S, w, n, near_loop)
+        if w.get("gravel") and w["id"] in forest_:
+            continue                                   # a gravel forest track (the spoil heap): no lamps, no path
         if w["cls"] not in TOWN_CLASSES or len(w["P"]) < 3 or n in rb_rings_f or w.get("touge") or w.get("rural"):
             # (a roundabout ring: its footpath and poles would stand on the island; a country road has none)
             continue

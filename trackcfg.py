@@ -96,7 +96,7 @@ TRACKS = {
         # rounds a narrow heap off and the woods round it lift the ground; the driver: "brutally steep")
         dem_patches=[dict(osm=816800186, blend=40.0, scale=1.4), dict(osm=816800185, blend=35.0, scale=1.4)],
         # an open forestry barrier (red-white boom swung aside) where the track starts up the heap (the driver)
-        barriers=[dict(way=816800192, at_m=12.0, open=True)],
+        barriers=[dict(way=816800192, at_m=12.0, from_end=True, open=True)],     # (the way runs from the top down)
         touge=dict(name="Sarcsi touge", width=5.0, start=(5642.0, -2846.0), finish=(47.052352, 17.595971),
                    ways=(244955092, 513098553, 513098552, 350341900, 244955089, 414711595, 414711590, 119580349, 369690214,
                          414711582, 414711594, 369690216,
@@ -163,6 +163,8 @@ TRACKS = {
                       (47.0461897, 17.6567881, 133.0, "concrete"),    # the concrete radio tower beside it (133 m)
                       (47.092, 17.5333333, 40.0)],    # the end of Tosok towards Kolontar, left (the driver's point)
         # at the Bodé roundabout (the driver: Coop Kft, the bread factory, the timber yard): the halls OSM lacks
+        # Microsoft footprints under the landmarks built here (ajka_landmarks.TRACED: the Coop hall)
+        drop_buildings=(-1002385,),
         extra_buildings=[dict(name="Bode, hall", building="industrial", levels=2,
                               poly=[(47.0941041, 17.564904), (47.0942502, 17.5655401), (47.0939241, 17.5656627),
                                     (47.0937859, 17.5650381)]),

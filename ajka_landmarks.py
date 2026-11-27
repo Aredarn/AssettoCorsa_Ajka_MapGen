@@ -562,6 +562,8 @@ def build_barriers(B, elements, to_local):
             continue
         x, y = to_local(np.array([p["lon"] for p in g]), np.array([p["lat"] for p in g]))
         P = np.c_[np.ravel(x), np.ravel(y)]
+        if bc.get("from_end"):                                    # counted from the way's last node
+            P = P[::-1]
         w = 3.6
         S = getattr(B, "S", None)
         if S and S.get("ways"):                                   # the built street line (moved onto the photo)

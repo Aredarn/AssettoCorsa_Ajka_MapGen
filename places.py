@@ -173,6 +173,8 @@ def init(to_local, to_lonlat, cache_dir, log=print):
         STATE.setdefault("clear", []).append(np.c_[float(np.ravel(cx_)[0]) + r_ * np.cos(t_), float(np.ravel(cy_)[0]) + r_ * np.sin(t_)])
     # ---- buildings OSM and the Microsoft footprints lack, traced on the aerial photo (lat, lon corners)
     import trackcfg as TC_
+    for i_ in TC_.T.get("drop_buildings") or ():          # footprints under a landmark built on its own
+        STATE["drop"].add(int(i_))
     xbs_ = list(c.get("extra_buildings", ())) + list(TC_.T.get("extra_buildings") or ())
     for k, xb in enumerate(xbs_):
         ll_ = np.asarray(xb["poly"], float)

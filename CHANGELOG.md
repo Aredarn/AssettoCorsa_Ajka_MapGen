@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v74** (2026-11-27 17:56): Fixes to v73: the spoil-heap barrier moved to the foot of the track, no street lamps along the gravel forest tracks, the Microsoft building footprint under the Coop hall removed.
 - **v73** (2026-11-27 17:22): Jokai-mine spoil heap from Copernicus GLO-30 (relief x1.4, ~27 m, steep) with drivable gravel tracks over it and an open forestry barrier at the foot; Kaszino building at the Kispiac (white, timber gables, porch); Coop Kft hall at the Bode roundabout; radio tower at the Tosok end towards Kolontar.
 - **v72** (2026-11-26 23:06): Storeys of the point towers applied; fuel station forecourts clear of trees.
 - **v71** (2026-11-26 22:30): Urkut - Kab-hegy - Sarcsi forest roads (the TV tower road, gravel B-nyiladek); the Kab-hegy TV tower and the concrete radio tower; fuel stations (Shell, MOL, MPetrol) and the bus station rebuilt; point towers from their shadows.
