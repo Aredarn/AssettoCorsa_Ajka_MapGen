@@ -159,9 +159,11 @@ def car(B, p, yaw, kind="hatch", col=0, group="phys"):
         return np.c_[p[0] + W_[:, 0] * ct - W_[:, 1] * st, p[1] + W_[:, 0] * st + W_[:, 1] * ct, zg + W_[:, 2]]
     uv = {k: _uv(k, col) for k in set(K)}
     B.g.add("det_car", world(V), F, np.array([uv[k] for k in K], float), "vis")
-    # collision: a plain box inside the body
-    x, y = L / 2 - .32, hw - .14
-    Q = np.array([(sx * x, sy * y, z) for z in (.36, .58) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))], float)
+    # collision: a plain box the size of the body, from just above the ground to the roof line (a thin slab at
+    # 0.36-0.58 m slid under the driver's car on contact and pushed it down through the road)
+    x, y = L / 2 - .12, hw - .06
+    zt_ = 1.25 if kind not in PANEL_VAN else 1.75
+    Q = np.array([(sx * x, sy * y, z) for z in (.15, zt_) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))], float)
     bf = [(0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7), (4, 5, 6), (4, 6, 7)]
     B.g.add("det_car", world(Q), np.array(bf, np.int64), np.tile(np.array([_uv("dark")]), (8, 1)), group)
 

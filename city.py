@@ -189,6 +189,8 @@ def _bar(B, c, t, a0, a1, b0, b1, z):
 def sign(B, p, face, faces, h_top=2.4, size=0.65, post=True):
     """post at p with sign boards stacked from h_top down; face = unit 2-D vector the boards look along (towards
     the driver who should read them); faces = [material, ...]"""
+    if hasattr(B, "off_asphalt"):
+        p = np.array(B.off_asphalt(float(p[0]), float(p[1]), 0.7))
     zg = B.ground(float(p[0]), float(p[1]))
     if post:
         B.g.box("det_metal", (p[0], p[1], zg - 0.3), (0.07, 0.07, h_top + 0.3), uv_full=True)

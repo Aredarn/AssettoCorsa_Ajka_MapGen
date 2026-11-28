@@ -194,7 +194,7 @@ def _clear(B, x, y, grid, k_street):
     S = getattr(B, "S", None)
     if S is not None and S.get("net") is not None:
         import roadnet as NET
-        if NET.field_at(S, np.array([[x, y]]))[0] < 0.5:
+        if NET.field_at(S, np.array([[x, y]]))[0] < 0.8:
             return False
     i, d = B.nearest(x, y)
     if d < B.hw_at(i) + 0.8:
@@ -218,7 +218,8 @@ def _run(B, Q, s, t, nrm, sd, off, lo, hi, st, skip, gate, grid, k):
         if skip and skip[0] < mid_s < skip[1]:
             continue
         mid = (a + b) / 2
-        if not (_clear(B, float(mid[0]), float(mid[1]), grid, k) and _clear(B, float(a[0]), float(a[1]), grid, k)):
+        if not (_clear(B, float(mid[0]), float(mid[1]), grid, k) and _clear(B, float(a[0]), float(a[1]), grid, k)
+                and _clear(B, float(b[0]), float(b[1]), grid, k)):
             continue
         z0 = min(za, zb)
         Lseg = float(np.hypot(*(b - a)))

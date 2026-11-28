@@ -84,7 +84,7 @@ TRACKS = {
         country_corridors=dict(files=["east_corridor.json", "sw_corridor.json"], towns=["ajka_boundary.json"],
                                circles=[(17.4364, 47.1041, 900.0)],          # Devecser (where 7317 starts)
                                ways=(310635016,)),      # 7308 Csingervolgy - Urkut: 5.9 km of forest, no houses
-        wood_corridors=dict(files=["east_corridor.json", "sw_corridor.json"], band=200.0),
+        wood_corridors=dict(files=["east_corridor.json", "sw_corridor.json"], band=200.0, rural_streets=True),
         # v78 (the driver): Ajka - Halimba - Szoc - Nyirad (7315), Nyirad - Pusztamiske - Devecser (7317), the villages
         # whole (sw_corridor.json); Nyirad is the south-west corner: the roads leaving it further end at a closed
         # barrier (lat, lon, radius of the village area)
@@ -164,7 +164,11 @@ TRACKS = {
         rural_ways=[98861840, 175586421, 175586423, 80675298,
                     300347499, 244955102, 1237496688, 244955086, 294906726, 294906725],   # 7309 south of Padragkut
         # the works road's bridge over the Padrag - Tosok road: the road runs under it in a cutting (the driver)
-        underpasses=[dict(bridge=424764399, road=98861840, depth=5.5, reach=75.0)],
+        underpasses=[dict(bridge=424764399, road=98861840, depth=5.5, reach=75.0),
+                     # Herend (the driver, v79: "the bridge is missing"): 73115 and 8313 cross over the dual road 8 -
+                     # every street under the deck (both carriageways, the slip roads) sinks into the cutting
+                     dict(bridge=318043062, auto=True, depth=6.0, reach=110.0),
+                     dict(bridge=360111357, auto=True, depth=6.0, reach=110.0)],
         # the hills on the horizon (Somlo to the west, the Kab-hegy to the south-east): a coarse backdrop this far out
         backdrop_km=26.0,
         # fuel stations' forecourts kept clear of trees (MOL by the Tesco, Shell, MPetrol) - (lat, lon, radius m)

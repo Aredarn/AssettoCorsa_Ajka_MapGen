@@ -30,7 +30,8 @@ def material_table(sprite_keys):
     t = {
         "road_asphalt": ("ksPerPixelNM", "road_diff", "road_nrm", K.NM_PROPS(0.30, 0.30, 0.10, 20.0), False),
         "terrain_grass": ("ksPerPixelNM", "grass_diff", "grass_nrm", K.NM_PROPS(0.26, 0.22, 0.02, 10.0), False),
-        "terrain_forest": ("ksPerPixelNM", "forest_diff", "forest_nrm", K.NM_PROPS(0.24, 0.20, 0.0, 10.0), False),
+        # forest floor in the shade of the crowns (the driver: "the sun shines too much into the deep woods")
+        "terrain_forest": ("ksPerPixelNM", "forest_diff", "forest_nrm", K.NM_PROPS(0.15, 0.11, 0.0, 10.0), False),
         "terrain_rock": ("ksPerPixelNM", "rock_diff", "rock_nrm", K.NM_PROPS(0.26, 0.22, 0.05, 20.0), False),
         "terrain_canopy": ("ksPerPixelNM", "canopy_diff", "canopy_nrm", K.NM_PROPS(0.24, 0.18, 0.0, 10.0), False),
         "tree_collision": ("ksPerPixel", "invisible", None, K.PERPIXEL_PROPS(0.5, 0.5), False),

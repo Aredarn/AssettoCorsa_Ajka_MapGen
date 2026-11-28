@@ -117,7 +117,7 @@ TREE_DENSITY = 1.0       # multiplier on all bands; lower it (e.g. 0.5) if the F
 TREE_MAX_SLOPE = 30.0    # degrees; no trees on steeper ground
 TREE_MAX_VERTS = 60000   # per object (Assetto Corsa meshes are limited to 16-bit indices)
 CHUNK_TREES_M = 600.0
-TREE_SHADOW_M = 25.0     # m from the nearest road: trees further out cast no shadow (ac_package: TREEF chunks)
+TREE_SHADOW_M = 50.0     # m from the nearest road: trees further out cast no shadow (ac_package: TREEF chunks)
 ROCK_SLOPE = 21.0       # degrees; steeper triangles get the rock texture (30 m DEM smooths cliffs away)
 
 VILLAGE_STARTS = True    # one Assetto Corsa layout per village on the loop, each starting there
@@ -2628,6 +2628,19 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 for lo_, la_, r_ in d_.get("circles") or ():
                     a_, b_ = to_m.transform(lo_, la_)
                     circ_w_.append((a_ - ox, b_ - oy, r_))
+            if wc_.get("rural_streets") and S_st is not None:
+                # every country road of the open world (rural_ways, the corridors' roads between the villages): the
+                # Tosok - Padrag road, 7309 above Padrag had one row of trees each side where one side is a wood
+                # and the other a wheat field (the driver, v79)
+                n_rs_ = 0
+                for w_ in S_st["ways"]:
+                    if not w_.get("rural") or len(w_["P"]) < 2:
+                        continue
+                    P_ = np.asarray(w_["P"], float)
+                    drw_.line([((xa_ - bx0_) / cl_, (ya_ - by0_) / cl_) for xa_, ya_ in P_], fill=255,
+                              width=int(2 * band_ / cl_))
+                    n_rs_ += 1
+                log("wood corridors: %d country road pieces get the woods of the tree cover beside them" % n_rs_)
             mw_ = np.asarray(imw_) > 0
             ci_ = np.clip(((cen[:, 0] - bx0_) / cl_).astype(np.int64), 0, Wb_ - 1)
             ri_ = np.clip(((cen[:, 1] - by0_) / cl_).astype(np.int64), 0, Hb_ - 1)
@@ -3537,6 +3550,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         cx_, cy_, cb_ = cx_[ui], cy_[ui], cb_[ui]
         if st_idx is not None:
             off_ = np.array([st_idx.edge_dist(float(a_), float(b_)) > 1.5 for a_, b_ in zip(cx_, cy_)], bool)
+            off_ &= ~_ST.in_median(S_st, np.c_[cx_, cy_])            # no trees between a dual road's carriageways
             cx_, cy_, cb_ = cx_[off_], cy_[off_], cb_[off_]
         log("trees: %d candidate positions, dropping them onto the terrain ..." % len(cx_))
 
@@ -3598,6 +3612,9 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         if extra_trees and st_idx is not None:
             n0_ = len(extra_trees)
             extra_trees = [t_ for t_ in extra_trees if st_idx.edge_dist(float(t_[0]), float(t_[1])) > 0.45]
+            if extra_trees:
+                med_ = _ST.in_median(S_st, np.array([t_[:2] for t_ in extra_trees], float))
+                extra_trees = [t_ for t_, b_ in zip(extra_trees, med_) if not b_]
             if S_st.get("rbs"):
                 # nothing on a roundabout's carriageway or its mouths; the island keeps its own trees
                 import roundabouts as _RB

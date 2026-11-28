@@ -275,6 +275,19 @@ class DetailBuilder:
                 best = (ds - S["shw"][k], (S["sx"][k], S["sy"][k], tx, ty, -ty, tx, float(S["shw"][k])))
         return best[1]
 
+    def off_asphalt(self, px, py, clear=0.9):
+        """a post / sign foot that would stand on a road surface (the loop or any street, also where a street
+        joins the loop): moved straight out of it, `clear` m past its edge (the driver, v79: signs on the asphalt)"""
+        for _ in range(3):
+            if self.road_dist(px, py) - self.hw >= clear - 0.05:
+                break
+            cx, cy, tx, ty, nx, ny, hw = self.road_frame(px, py)
+            s = (px - cx) * nx + (py - cy) * ny
+            u = (px - cx) * tx + (py - cy) * ty
+            sg = 1.0 if s >= 0 else -1.0
+            px, py = cx + tx * u + nx * sg * (hw + clear), cy + ty * u + ny * sg * (hw + clear)
+        return px, py
+
     # ------------------------------------------------------------ queries
     def nearest(self, px, py):
         _, i, d = self.kd.find((px, py, 0.0))
@@ -944,6 +957,7 @@ class DetailBuilder:
         lateral = lateral - math.copysign(self.hw - self.hw_at(i), lateral)     # follow the real road edge
         x0 = self.cx[i] + self.nx[i] * lateral
         y0 = self.cy[i] + self.ny[i] * lateral
+        x0, y0 = self.off_asphalt(x0, y0)                     # (a side road's mouth: not on its asphalt)
         zg = self.ground(x0, y0)
         zb = zg + z_bottom
         # board plane is perpendicular to the road; its front faces travel coming from direction `face`
@@ -1956,6 +1970,7 @@ def build(ctx, elements, mly_feats=None):
         ST.furniture(B, B.S, ctx["near_loop"])
         try:
             ST.deck(B, B.S, ctx["near_loop"])                 # road bridges over a street in a cutting
+            ST.median_rails(B, B.S)                           # dual carriageways: a guardrail down the median
         except Exception as e:  # noqa
             import traceback
             print("[track] road bridges failed:", e)

@@ -238,8 +238,25 @@ def underpass_pins(S, mask, z, log=print):
         mid = D[len(D) // 2] if len(D) > 2 else D.mean(0)
         depth, reach = float(d.get("depth", 5.5)), float(d.get("reach", 70.0))
         n = 0
+        roads_ = set(int(r_) for r_ in (d.get("roads") or [d.get("road", -1)]))
+        if d.get("auto"):                                  # every street the deck crosses (Herend: both carriageways
+            for w in ways:                                 # of road 8 and its slip roads)
+                Pw = np.asarray(w["P"], float)
+                if w["id"] == d["id"] or len(Pw) < 2:
+                    continue
+                for j in range(len(D) - 1):
+                    a0, a1 = D[j], D[j + 1]
+                    b0, b1 = Pw[:-1], Pw[1:]
+                    da, db = a1 - a0, b1 - b0
+                    den = da[0] * db[:, 1] - da[1] * db[:, 0]
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        ta = ((b0[:, 0] - a0[0]) * db[:, 1] - (b0[:, 1] - a0[1]) * db[:, 0]) / den
+                        tb = ((b0[:, 0] - a0[0]) * da[1] - (b0[:, 1] - a0[1]) * da[0]) / den
+                    if ((ta >= 0) & (ta <= 1) & (tb >= 0) & (tb <= 1)).any():
+                        roads_.add(int(w["id"]))
+                        break
         for k, w in enumerate(ways):
-            if w["id"] != int(d.get("road", -1)):
+            if w["id"] not in roads_:
                 continue
             P = np.asarray(w["P"], float)
             r = np.hypot(*(P - mid).T)
@@ -253,7 +270,7 @@ def underpass_pins(S, mask, z, log=print):
             z[idx] = zb[idx] - bump[sel]
             n += int(sel.sum())
         d["z_under"] = None
-        log("underpass: street %s %.1f m lower under bridge %s (%d samples pinned)" % (d.get("road"), depth, d["id"], n))
+        log("underpass: street(s) %s %.1f m lower under bridge %s (%d samples pinned)" % (sorted(roads_), depth, d["id"], n))
     return mask, z
 
 
@@ -322,18 +339,26 @@ def deck(B, S, near_loop):
         B.notes["road_bridges"] = B.notes.get("road_bridges", 0) + 1
 
 
+def _lanes(t):
+    try:
+        return max(0, int(float(str(t.get("lanes", "")).split(";")[0])))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _width(t, cls):
     w = CLASS[cls][0]
     try:
         w = float(str(t.get("width", "")).replace(",", ".").split()[0])
     except (ValueError, IndexError):
-        try:
-            w = max(w, 3.0 * float(t.get("lanes")))
-        except (TypeError, ValueError):
-            pass
+        n_ = _lanes(t)
+        if n_:
+            # 3.5 m lanes on the main roads (road 8's 2x2 / 2+1 sections, Herend), 3.0 m elsewhere (the driver, v79:
+            # "everything is two lanes")
+            w = max(w, n_ * (3.5 if cls in ("primary", "trunk", "primary_link", "trunk_link") else 3.1) + 0.4)
     if t.get("oneway") == "yes" and "lanes" not in t:
         w = min(w, 4.5)
-    return float(np.clip(w, 3.0, 9.0))
+    return float(np.clip(w, 3.0, 15.0))
 
 
 PHOTO_SPREAD = 45.0            # m over which a photo-measured error of the elevation data reaches to other streets
@@ -472,6 +497,7 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
                         (t.get("highway") == "track" and t.get("surface") != "asphalt" and
                          t.get("tracktype") in ("grade2", "grade3", "grade4", "grade5")) or e["id"] in gravel_ids_
                     ways.append(dict(P=Q, w=w, prio=prio, id=int(e["id"]), cls=cls, ring=ring, gravel=bool(gravel_),
+                                     lanes=_lanes(t) if cls in MARKED else 0,
                                      oneway=t.get("oneway") == "yes" or ring, name=t.get("name", ""),
                                      service=t.get("service", "") if cls == "service" else "",
                                      bridge=t.get("bridge") not in (None, "no")))
@@ -1793,10 +1819,23 @@ def paint(B, S, near_loop, dash=3.0, gap=6.0):
                 t_ = np.clip((s if e_ == 0 else s[-1] - s) / NETp.TAPER, 0.0, 1.0)
                 hv = np.minimum(hv, h_ + (half - h_) * t_ * t_ * (3 - 2 * t_))
         lines = [] if wide and not lane and not tg_ and w["cls"] not in MARKED else [(-(half - 0.3), 0.15 if ring else 0.12, False), (half - 0.3, 0.15 if ring else 0.12, False)]
+        nl_ = int(w.get("lanes") or 0)
         if not ring and not w.get("oneway"):
-            lines.append((0.0, 0.12 if w["cls"] in MARKED or tg_ else 0.10, True))
-        for off, wid, dashed in lines:
-            Q = C + nrm * (off if off == 0.0 else np.sign(off) * (hv - 0.3)[:, None])
+            if nl_ == 3:                                   # 2+1: the line between the single lane and the pair
+                lines += [(-1.0 / 3.0, 0.12, True, True), (1.0 / 3.0, 0.12, True, True)]
+            elif nl_ >= 4:                                 # four lanes: solid centre line, broken lane lines
+                lines += [(0.0, 0.12, False), (-0.5, 0.12, True, True), (0.5, 0.12, True, True)]
+            else:
+                lines.append((0.0, 0.12 if w["cls"] in MARKED or tg_ else 0.10, True))
+        elif not ring and nl_ >= 2:                        # one carriageway of a dual road: its lane lines
+            lines += [(-1.0 + 2.0 * k_ / nl_, 0.12, True, True) for k_ in range(1, nl_)]
+        for ln_ in lines:
+            off, wid, dashed = ln_[:3]
+            inner = len(ln_) > 3
+            if inner:
+                Q = C + nrm * (off * (hv - 0.3))[:, None]
+            else:
+                Q = C + nrm * (off if off == 0.0 else np.sign(off) * (hv - 0.3)[:, None])
             if NETp is not None:
                 # on the one-piece surface: past lower streets - and side roads of its own class - a main road's lines run on,
                 # its edge line as short dashes across their mouths; they end where a road over or across it runs, and the
@@ -1810,7 +1849,7 @@ def paint(B, S, near_loop, dash=3.0, gap=6.0):
                     if n in (a_[0], b_[0]):
                         brk |= np.hypot(*(C - nd_).T) < JN_.CORNER
                 ok = ~brk
-                if off != 0.0:
+                if off != 0.0 and not inner:
                     mouth = NETp.field_at(S, C + nrm * (math.copysign(1.0, off) * (hv + 0.75))[:, None]) < -0.1
                     grow = brk.copy()                        # mouths running into a break carry no dashes
                     for _ in range(40):
@@ -1936,6 +1975,7 @@ def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
     rb_rings_f = {n_ for rb in S.get("rbs", ()) for n_ in rb["ring_ways"]}
     import trackcfg as TCf_
     forest_ = set(TCf_.T.get("forest_roads") or ())
+    rural_wood_ = bool((TCf_.T.get("wood_corridors") or {}).get("rural_streets"))
     if S.get("rbs"):
         import roundabouts as RB_
     net_ = S.get("net")
@@ -1944,8 +1984,8 @@ def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
         walk = False                                   # the network draws the footpaths round the corners
     poles_, links_ = [], set()
     for n, w in enumerate(S["ways"]):
-        if w.get("rural") and not w.get("rural_notrees") and len(w["P"]) >= 3:
-            _rural_trees(B, S, w, n, near_loop)
+        if w.get("rural") and not w.get("rural_notrees") and not rural_wood_ and len(w["P"]) >= 3:
+            _rural_trees(B, S, w, n, near_loop)       # (with the tree cover's woods along them: no rows)
         if w.get("gravel") and w["id"] in forest_:
             continue                                   # a gravel forest track (the spoil heap): no lamps, no path
         if w["cls"] not in TOWN_CLASSES or len(w["P"]) < 3 or n in rb_rings_f or w.get("touge") or w.get("rural"):
@@ -2064,3 +2104,87 @@ def _span(B, a, b):
             pts.append((float(p[0]), float(p[1]), float((za + h) * (1 - f) + (zb + h) * f - 4 * sag * f * (1 - f))))
         B.g.tube("det_wire", pts, r, sides=3)
     return 1
+
+
+# ------------------------------------------------------------------ dual carriageways
+def medians(S, max_gap=32.0):
+    """the median strips of the dual carriageways (two one-way primary / trunk ways running side by side the opposite
+    way: road 8 at Herend, the driver v79: "a guardrail in the middle there, not trees") -> S["medians"]:
+    [(M (n, 2) mid line, gap (n,) m between the asphalt edges)]. Cached in S."""
+    if "medians" in S:
+        return S["medians"]
+    ways = S["ways"]
+    cand = [n for n, w in enumerate(ways) if w.get("oneway") and not w.get("ring")
+            and w["cls"] in ("primary", "trunk", "secondary") and len(w["P"]) >= 3]
+    out = []
+    if len(cand) < 2:
+        S["medians"] = out
+        return out
+    Ps, Ts, Ws, Ns = [], [], [], []
+    for n in cand:
+        P = np.asarray(ways[n]["P"], float)
+        t, _ = _frame(P)
+        Ps.append(P); Ts.append(t); Ws.append(np.full(len(P), ways[n]["w"])); Ns.append(np.full(len(P), n))
+    AP, AT, AW, AN = np.vstack(Ps), np.vstack(Ts), np.concatenate(Ws), np.concatenate(Ns)
+    for a in cand:
+        P = np.asarray(ways[a]["P"], float)
+        t, _ = _frame(P)
+        mids, gaps = [], []
+        for i in range(len(P)):
+            d = np.hypot(AP[:, 0] - P[i, 0], AP[:, 1] - P[i, 1])
+            ok = (AN != a) & (d < max_gap) & ((AT @ t[i]) < -0.8) & (AN > a)      # each pair once
+            if not ok.any():
+                mids.append(None); gaps.append(0.0)
+                continue
+            j = np.nonzero(ok)[0][np.argmin(d[ok])]
+            g = d[j] - (ways[a]["w"] + AW[j]) / 2
+            if g < 0.8:
+                mids.append(None); gaps.append(0.0)
+                continue
+            mids.append((P[i] + AP[j]) / 2); gaps.append(g)
+        k = 0
+        while k < len(mids):                               # runs of 5+ samples beside the other carriageway
+            if mids[k] is None:
+                k += 1
+                continue
+            j = k
+            while j + 1 < len(mids) and mids[j + 1] is not None:
+                j += 1
+            if j - k >= 4:
+                out.append((np.array(mids[k:j + 1]), np.array(gaps[k:j + 1])))
+            k = j + 1
+    S["medians"] = out
+    return out
+
+
+def in_median(S, Q, margin=0.3):
+    """points (n, 2) inside a dual carriageway's median strip"""
+    Q = np.asarray(Q, float).reshape(-1, 2)
+    res = np.zeros(len(Q), bool)
+    for M, g in medians(S):
+        x0, y0 = M.min(0) - 20
+        x1, y1 = M.max(0) + 20
+        sel = np.nonzero((Q[:, 0] > x0) & (Q[:, 0] < x1) & (Q[:, 1] > y0) & (Q[:, 1] < y1))[0]
+        for i in sel:
+            d = np.hypot(M[:, 0] - Q[i, 0], M[:, 1] - Q[i, 1])
+            k = int(np.argmin(d))
+            if d[k] < g[k] / 2 + margin and d[k] < 6.0 + g[k] / 2:
+                res[i] = True
+    return res
+
+
+def median_rails(B, S):
+    """a double-sided W-beam guardrail down the middle of each median strip"""
+    import touge as TG
+    n_m = 0.0
+    for M, g in medians(S):
+        L = np.r_[0, np.cumsum(np.hypot(*np.diff(M, axis=0).T))]
+        if L[-1] < 20.0:
+            continue
+        s = np.arange(0.0, L[-1], 4.0)
+        C = np.c_[np.interp(s, L, M[:, 0]), np.interp(s, L, M[:, 1])]
+        for _ in range(3):                                 # smooth the mid line a little
+            C[1:-1] = 0.25 * C[:-2] + 0.5 * C[1:-1] + 0.25 * C[2:]
+        _, nrm = _frame(C)
+        n_m += TG._rail(B, S, C, nrm)
+    B.notes["median_guardrail_m"] = int(n_m)
