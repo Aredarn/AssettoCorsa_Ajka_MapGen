@@ -1628,6 +1628,28 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                             w_["town"] = True
                             n_bu_ += 1
                     log("open streets: %d more streets between houses get kerbs and footpaths" % n_bu_)
+                    # main roads through open country inside the boundaries (road 8 between Rendek and Kislod, the
+                    # Padrag roads - Mapillary, the driver v80: woods to the road, no footpaths): hardly a house
+                    # within 45 m and out of the town centres -> country road
+                    n_cr_ = 0
+                    for w_ in S_["ways"]:
+                        if w_.get("touge") or w_.get("ring") or w_["cls"] not in ("primary", "secondary", "tertiary", "unclassified"):
+                            continue
+                        P_ = w_["P"]
+                        Lw_ = float(np.hypot(*np.diff(P_, axis=0).T).sum())
+                        if Lw_ < 120.0:
+                            continue
+                        m_ = P_.mean(0)
+                        if any(float(np.hypot(*(m_ - np.r_[to_local(np.array([lo_]), np.array([la_]))].ravel()))) < 1300.0
+                               for la_, lo_ in TOWN_CENTRES):
+                            continue
+                        hs_ = {q_[1] for k_ in range(0, len(P_), 3) for q_ in kdb_.find_range((float(P_[k_, 0]), float(P_[k_, 1]), 0.0), 45.0)}
+                        if len(hs_) <= max(1, int(Lw_ / 250.0)):
+                            w_["town"] = False
+                            w_["rural"] = True
+                            w_["rural_notrees"] = True
+                            n_cr_ += 1
+                    log("open streets: %d main-road pieces through open country made country roads" % n_cr_)
                 rural_ = set(TC.T.get("rural_ways") or ())
                 for w_ in S_["ways"]:                     # country roads inside the town's boundary (the driver):
                     if w_["id"] in rural_:                # no lamps, no footpaths, no kerbs - trees along them
