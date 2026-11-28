@@ -81,6 +81,10 @@ TRACKS = {
         # Herend with Kislod and Varoslod (73121 / 73122); Urkut, Kislod, Varoslod, Szentgal, Herend whole
         # (east_corridor.json: road lines 70 m wide + round village areas). Between the villages: country roads
         # with the woods of the tree cover 200 m either side
+        # kerbs and footpaths: Ajka (its whole boundary), Devecser, Herend; the villages have grass / gravel edges
+        kerb_towns=dict(files=["ajka_boundary.json"], circles=[(17.4364, 47.1041, 1300.0), (17.75138, 47.13426, 1060.0)]),
+        # no pale limestone shoulder (that was road 8301 in the Bakony): here the grass meets the asphalt (Mapillary)
+        shoulder=False,
         country_corridors=dict(files=["east_corridor.json", "sw_corridor.json"], towns=["ajka_boundary.json"],
                                circles=[(17.4364, 47.1041, 900.0)],          # Devecser (where 7317 starts)
                                ways=(310635016,)),      # 7308 Csingervolgy - Urkut: 5.9 km of forest, no houses
@@ -167,8 +171,8 @@ TRACKS = {
         underpasses=[dict(bridge=424764399, road=98861840, depth=5.5, reach=75.0),
                      # Herend (the driver, v79: "the bridge is missing"): 73115 and 8313 cross over the dual road 8 -
                      # every street under the deck (both carriageways, the slip roads) sinks into the cutting
-                     dict(bridge=318043062, auto=True, depth=6.0, reach=110.0),
-                     dict(bridge=360111357, auto=True, depth=6.0, reach=110.0)],
+                     # (v80: road 8 stays at grade, 73115 climbs over it on embankments - "the bridge sank", the driver)
+                     dict(bridge=318043062, auto=True, **{"raise": True}, clearance=7.0, reach=170.0)],
         # the hills on the horizon (Somlo to the west, the Kab-hegy to the south-east): a coarse backdrop this far out
         backdrop_km=26.0,
         # fuel stations' forecourts kept clear of trees (MOL by the Tesco, Shell, MPetrol) - (lat, lon, radius m)

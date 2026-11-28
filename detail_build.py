@@ -1971,6 +1971,7 @@ def build(ctx, elements, mly_feats=None):
         try:
             ST.deck(B, B.S, ctx["near_loop"])                 # road bridges over a street in a cutting
             ST.median_rails(B, B.S)                           # dual carriageways: a guardrail down the median
+            ST.country_guardrails(B, B.S)                     # bends and embankments of the country roads
         except Exception as e:  # noqa
             import traceback
             print("[track] road bridges failed:", e)

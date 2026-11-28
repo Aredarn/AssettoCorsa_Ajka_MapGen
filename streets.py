@@ -255,6 +255,49 @@ def underpass_pins(S, mask, z, log=print):
                     if ((ta >= 0) & (ta <= 1) & (tb >= 0) & (tb <= 1)).any():
                         roads_.add(int(w["id"]))
                         break
+        if d.get("raise"):
+            # the bridge's own road climbs over the road below on embankments (Herend: road 8 stays at grade, 73115
+            # rises over it - the driver, v80): the streets that end at the deck are lifted towards it, the deck
+            # stands `clearance` m over the ground of the road it crosses
+            ends = (D[0], D[-1])
+            appr = set()
+            for w in ways:
+                Pw = np.asarray(w["P"], float)
+                if len(Pw) >= 2 and min(np.hypot(*(Pw[[0, -1]] - e_).T).min() for e_ in ends) < 10.0:
+                    appr.add(int(w["id"]))
+            under = roads_ - appr - {-1}
+            zu = []
+            for k, w in enumerate(ways):
+                if w["id"] in under:
+                    P = np.asarray(w["P"], float)
+                    r = np.hypot(*(P - mid).T)
+                    if (r < 25.0).any():
+                        zu.append(np.median(zb[off[k]:off[k + 1]][r < 25.0]))
+            if not zu:
+                log("bridge %s: no road found under it, left as it is" % d["id"])
+                d["z_under"] = None
+                continue
+            z_top = float(np.median(zu)) + float(d.get("clearance", 7.0))
+            reach = float(d.get("reach", 160.0))
+            n = 0
+            for k, w in enumerate(ways):
+                if w["id"] not in appr:
+                    continue
+                P = np.asarray(w["P"], float)
+                r = np.hypot(*(P - mid).T)
+                t = np.clip(1.0 - r / reach, 0.0, 1.0)
+                wgt = t * t * (3 - 2 * t)
+                sel = r < reach
+                if not sel.any():
+                    continue
+                idx = off[k] + np.nonzero(sel)[0]
+                mask[idx] = True
+                z[idx] = zb[idx] * (1 - wgt[sel]) + z_top * wgt[sel]
+                n += int(sel.sum())
+            d["z_under"] = float(np.median(zu))
+            log("bridge %s: its approaches %s lifted to %.1f m, %.1f m over the road(s) %s below (%d samples pinned)" % (
+                d["id"], sorted(appr), z_top, float(d.get("clearance", 7.0)), sorted(under), n))
+            continue
         for k, w in enumerate(ways):
             if w["id"] not in roads_:
                 continue
@@ -2188,3 +2231,64 @@ def median_rails(B, S):
         _, nrm = _frame(C)
         n_m += TG._rail(B, S, C, nrm)
     B.notes["median_guardrail_m"] = int(n_m)
+
+
+def country_guardrails(B, S, r_max=130.0, drop_min=1.6, min_len=24.0):
+    """W-beam guardrails on the country roads where Hungarian roads have them (Mapillary along 7308 / 73115 / road 8,
+    the driver v80): the outside of the sharper bends (radius < r_max m) and where the ground falls away beside the
+    road (an embankment more than drop_min m high within 4 m of the edge)"""
+    import touge as TG
+    n_m = 0.0
+    for w in S["ways"]:
+        if not w.get("rural") or w["cls"] not in ("primary", "secondary", "tertiary", "unclassified") or len(w["P"]) < 6:
+            continue
+        if w.get("gravel") or w["w"] < 4.6:
+            continue
+        P = np.asarray(w["P"], float)
+        L = np.r_[0, np.cumsum(np.hypot(*np.diff(P, axis=0).T))]
+        if L[-1] < min_len:
+            continue
+        s = np.arange(0.0, L[-1], 2.0)
+        C = np.c_[np.interp(s, L, P[:, 0]), np.interp(s, L, P[:, 1])]
+        if len(C) < 6:
+            continue
+        tng, nrm = _frame(C)
+        ang = np.unwrap(np.arctan2(tng[:, 1], tng[:, 0]))
+        curv = np.gradient(ang) / 2.0
+        k = 5
+        curv = np.convolve(curv, np.ones(k) / k, mode="same")
+        half = w["w"] / 2
+        zr = np.array([B.ground(float(q[0]), float(q[1])) for q in C])
+        for side in (1.0, -1.0):
+            edge = C + nrm * side * (half + 0.9)
+            far = C + nrm * side * (half + 4.0)
+            zf = np.array([B.ground(float(q[0]), float(q[1])) for q in far])
+            outer = (-side * curv) > (1.0 / r_max)              # the outside of the bend is this side
+            bank = (zr - zf) > drop_min
+            want = outer | bank
+            # runs, grown 8 m at both ends, at least min_len
+            i = 0
+            while i < len(want):
+                if not want[i]:
+                    i += 1
+                    continue
+                j = i
+                while j + 1 < len(want) and want[j + 1]:
+                    j += 1
+                a, b = max(0, i - 4), min(len(want) - 1, j + 4)
+                if (b - a) * 2.0 >= min_len:
+                    Q = edge[a:b + 1]
+                    clear = np.array([B.sidx.edge_dist(float(q[0]), float(q[1])) > 0.5 for q in Q])
+                    u = 0                                       # broken where a side road joins
+                    while u < len(Q):
+                        if not clear[u]:
+                            u += 1
+                            continue
+                        v = u
+                        while v + 1 < len(Q) and clear[v + 1]:
+                            v += 1
+                        if (v - u) * 2.0 >= 12.0:
+                            n_m += TG._rail(B, S, Q[u:v + 1], nrm[a + u:a + v + 1] * side)
+                        u = v + 1
+                i = j + 1
+    B.notes["country_guardrail_m"] = int(n_m)

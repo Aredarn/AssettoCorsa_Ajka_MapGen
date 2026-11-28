@@ -106,3 +106,57 @@ class Aerial:
         out[ok] = (I[i, j] * (1 - fr) * (1 - fc) + I[i, j + 1] * (1 - fr) * fc + I[i + 1, j] * fr * (1 - fc) +
                    I[i + 1, j + 1] * fr * fc)
         return out
+
+
+# ---------------------------------------------------------------- low zoom: the colour of fields and meadows
+_LOW = {}
+
+
+def low_tile(cache_dir, tx, ty, z=15):
+    """one Bing aerial tile at a low zoom (z15: ~3.3 m/px here), cached in <cache>/aerial/<z>/"""
+    k = (z, tx, ty)
+    if k in _LOW:
+        return _LOW[k]
+    from PIL import Image
+    d = os.path.join(cache_dir, "aerial", str(z))
+    os.makedirs(d, exist_ok=True)
+    fn = os.path.join(d, "%d_%d.jpg" % (tx, ty))
+    if not os.path.exists(fn):
+        url = URL % ((tx + ty) % 4, _quadkey(tx, ty, z))
+        ok = False
+        for attempt in range(3):
+            try:
+                data = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "track-builder/1.0"}),
+                                              timeout=20).read()
+                open(fn, "wb").write(data)
+                ok = True
+                break
+            except Exception:  # noqa
+                time.sleep(1.5 * (attempt + 1))
+        if not ok:
+            _LOW[k] = None
+            return None
+    a = np.asarray(Image.open(fn).convert("RGB"), np.float32)
+    _LOW[k] = a
+    return a
+
+
+def low_sample(cache_dir, lon, lat, z=15):
+    """mean RGB of a 3x3 px window (~10 m) round each point at zoom z -> (n, 3), NaN where no tile"""
+    x, y = lonlat_to_px(lon, lat, z)
+    x, y = np.asarray(x).ravel(), np.asarray(y).ravel()
+    tx, ty = (x // TILE).astype(np.int64), (y // TILE).astype(np.int64)
+    out = np.full((len(x), 3), np.nan, np.float32)
+    for a, b in np.unique(np.c_[tx, ty], axis=0):
+        t = low_tile(cache_dir, int(a), int(b), z)
+        if t is None:
+            continue
+        m = (tx == a) & (ty == b)
+        px = np.clip((x[m] - a * TILE).astype(np.int64), 1, TILE - 2)
+        py = np.clip((y[m] - b * TILE).astype(np.int64), 1, TILE - 2)
+        acc = np.zeros((int(m.sum()), 3), np.float32)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                acc += t[py + dy, px + dx]
+        out[m] = acc / 9.0
+    return out

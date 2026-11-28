@@ -1575,12 +1575,34 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 S_ = _ST.prepare(area_, to_local, near_loop_, hw, TERRAIN_RADIUS - 40.0, log=log, roundabouts=rbs_,
                                  inside=in_region if region else None)
                 det_prep["streets"] = S_
+                # kerbs and footpaths only in the towns (Ajka's boundary, Devecser, Herend): the villages of the
+                # corridors (Urkut, Kislod, Nyirad ...) have grass / gravel edges (Mapillary, the driver v80)
+                kt_ = TC.T.get("kerb_towns")
+                kerb_paths_, kerb_circ_ = [], []
+                if kt_:
+                    import matplotlib.path as _mpk
+                    for fn_ in kt_.get("files", ()):
+                        g_ = (load_json(os.path.join(CACHE_DIR, fn_)) or {}).get("geojson")
+                        if g_:
+                            for r_ in ([g_["coordinates"][0]] if g_["type"] == "Polygon" else [p_[0] for p_ in g_["coordinates"]]):
+                                r_ = np.asarray(r_, float)
+                                a_, b_ = to_m.transform(r_[:, 0], r_[:, 1])
+                                kerb_paths_.append(_mpk.Path(np.c_[np.asarray(a_) - ox, np.asarray(b_) - oy]))
+                    for lo_, la_, r_ in kt_.get("circles", ()):
+                        a_, b_ = to_m.transform(lo_, la_)
+                        kerb_circ_.append((a_ - ox, b_ - oy, r_))
+
+                def kerb_area_(m_):
+                    if not kt_:
+                        return bool(in_region(m_[None])[0])
+                    return any(p_.contains_point((float(m_[0]), float(m_[1]))) for p_ in kerb_paths_) or \
+                        any(math.hypot(m_[0] - cx_, m_[1] - cy_) < r_ for cx_, cy_, r_ in kerb_circ_)
                 for w_ in S_["ways"]:                     # footpaths in the towns (Ajka, Devecser)
                     m_ = w_["P"].mean(0)
                     w_["town"] = any(float(np.hypot(*(m_ - np.r_[to_local(np.array([lo_]), np.array([la_]))].ravel())))
                                      < 1300.0 for la_, lo_ in TOWN_CENTRES) or \
                         (w_["cls"] in ("residential", "living_street", "tertiary", "secondary", "primary") and
-                         bool(in_region(m_[None])[0]))
+                         kerb_area_(m_))
                 bc_ = []
                 for e_ in list(elements) + list(area_):
                     if e_["type"] == "way" and "building" in e_.get("tags", {}) and e_.get("geometry"):
@@ -1597,6 +1619,8 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                     for w_ in S_["ways"]:
                         if w_["town"] or w_["cls"] not in ("residential", "living_street", "unclassified", "tertiary", "secondary", "primary"):
                             continue
+                        if not kerb_area_(w_["P"].mean(0)):
+                            continue                      # (a village: no kerbs, whatever the houses)
                         P_ = w_["P"]
                         Lw_ = float(np.hypot(*np.diff(P_, axis=0).T).sum())
                         hs_ = {q_[1] for k_ in range(0, len(P_), 4) for q_ in kdb_.find_range((float(P_[k_, 0]), float(P_[k_, 1]), 0.0), 42.0)}
@@ -1891,6 +1915,8 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         sr = np.vstack(sr)
         _, dn = nearest_many(kd, sr)
         sh_row = sr[dn >= 0.95 * (np.r_[hwv, hwv] + SHOULDER_W)]   # added after the ditch filter below
+        if not TC.T.get("shoulder", True):
+            sh_row = np.zeros((0, 2))                       # (no gravel strip on this map: grass to the asphalt)
         if SIDEWALKS and lu is not None:
             sw_rows = []
             for side in (1.0, -1.0):
@@ -3230,7 +3256,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             traceback.print_exc()
 
     # ---- pale limestone gravel shoulder along both road edges (shoulder.py)
-    if SHOULDER:
+    if SHOULDER and TC.T.get("shoulder", True):
         try:
             import shoulder as SH
             import kn5_writer as _K
@@ -3369,6 +3395,15 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 fe = [f_ for f_, o_ in zip(fe, okf) if o_]
                 extra_trees = extra_trees + fe
                 log("forest shrub layer: %d shrubs (%s)" % (len(fe), ", ".join("%s %d" % kv for kv in fe_n.items())))
+                if S_st is not None and st_idx is not None and (TC.T.get("wood_corridors") or {}).get("rural_streets"):
+                    sm_ = landuse_build.street_mantle(lu, S_st["ways"], st_idx.edge_dist, shrub_h)
+                    oks_ = []
+                    for f_ in sm_:
+                        h_ = bvh_ground.ray_cast((float(f_[0]), float(f_[1]), gz_top), (0.0, 0.0, -1.0))
+                        oks_.append(h_[0] is not None and tcls[h_[2]] in (1, 3))
+                    sm_ = [f_ for f_, o_ in zip(sm_, oks_) if o_]
+                    extra_trees = extra_trees + sm_
+                    log("forest edge along the country roads: %d shrubs, nettles and tufts" % len(sm_))
             if shrub_h and TC.T.get("hedges"):
                 hd_ = landuse_build.roadside_hedges(TC.T["hedges"], x, y, nx, ny, tx, ty, s_arc, hwv, ditch, shrub_h,
                                                     (DITCH_FROM + DITCH_WIDTH + 0.7) if ditch is not None else 2.5)
@@ -3538,6 +3573,32 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             cx_, cy_ = np.r_[cx_, E_[:, 0]], np.r_[cy_, E_[:, 1]]
             cb_ = np.r_[cb_, np.full(len(E_), bo_)]
             log("trees: %d candidate positions in the open-world town areas" % len(E_))
+            if S_st is not None and (TC.T.get("wood_corridors") or {}).get("rural_streets"):
+                # the woods along the country roads, dense up to the road as on the loop (Mapillary on road 8 / 7308 /
+                # 73115: a wall of trees and shrubs, not a sparse 13 m grid set back) - 6.5 m grid within 40 m
+                Er_, Eb_ = [], []
+                for w_ in S_st["ways"]:
+                    if not w_.get("rural") or len(w_["P"]) < 2:
+                        continue
+                    P_ = np.asarray(w_["P"], float)
+                    L_ = np.r_[0, np.cumsum(np.hypot(*np.diff(P_, axis=0).T))]
+                    s_ = np.arange(3.0, L_[-1], 6.5)
+                    if not len(s_):
+                        continue
+                    C_ = np.c_[np.interp(s_, L_, P_[:, 0]), np.interp(s_, L_, P_[:, 1])]
+                    T_ = np.gradient(C_, axis=0) if len(C_) > 1 else np.array([[1.0, 0.0]])
+                    T_ = T_ / np.maximum(np.linalg.norm(T_, axis=1, keepdims=True), 1e-9)
+                    N_ = np.c_[-T_[:, 1], T_[:, 0]]
+                    for sd_ in (1.0, -1.0):
+                        for o_ in np.arange(w_["w"] / 2 + 4.0, w_["w"] / 2 + 40.0, 6.5):
+                            Q_ = C_ + N_ * sd_ * o_ + rngT.uniform(-2.6, 2.6, (len(C_), 2))
+                            Er_.append(Q_)
+                            Eb_.append(np.full(len(Q_), 0 if o_ < w_["w"] / 2 + 18.0 else 1))
+                if Er_:
+                    Er_, Eb_ = np.vstack(Er_), np.concatenate(Eb_)
+                    cx_, cy_ = np.r_[cx_, Er_[:, 0]], np.r_[cy_, Er_[:, 1]]
+                    cb_ = np.r_[cb_, Eb_]
+                    log("trees: %d candidate positions in the woods along the country roads" % len(Er_))
         if S_st is not None and S_st.get("net") is not None:
             import touge as _TG
             Qt_, bt_ = _TG.tree_candidates(S_st, rngT)

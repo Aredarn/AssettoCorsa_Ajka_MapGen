@@ -43,6 +43,10 @@ def prepare(data, to_m, ox, oy, x0, y0, x1, y1, res=4.0):
         # 'u' textures have rows running north-south (along V), 'v' rows east-west
         f["orient"] = "u" if abs(ax[1]) >= abs(ax[0]) else "v"
         f["mat"] = IDX["%s_%s" % (CROP_MAT[f["crop"]], f["orient"])] if f["crop"] in CROP_MAT else IDX["terrain_alfalfa"]
+    try:
+        fid, fields = _photo_crops(cls, fid, fields, to_m, ox, oy, x0, y0, res)
+    except Exception as e:  # noqa
+        print("[track] land use: crops from the aerial photo skipped:", e)
     # OSM leaf_type of the woods: 0 untagged, 1 broadleaved, 2 needleleaved, 3 mixed
     from PIL import Image, ImageDraw
     leaf = Image.new("L", (cls.shape[1], cls.shape[0]), 0)
@@ -58,6 +62,72 @@ def prepare(data, to_m, ox, oy, x0, y0, x1, y1, res=4.0):
             if len(pts) >= 3:
                 dl.polygon(pts, fill=lt if r == "outer" else 0)
     return dict(cls=cls, fid=fid, fields=fields, x0=x0, y0=y0, res=res, polys=polys, leaf=np.asarray(leaf).copy())
+
+
+def _photo_crops(cls, fid, fields, to_m, ox, oy, x0, y0, res, step=2, win=5):
+    """what grows on each field as the aerial photo shows it (the driver, v80: "the landscapes must match 1:1";
+    the crop was a random pick per OSM field, and one OSM field often holds several parcels). The photo's colour on
+    an 8 m grid (low-zoom Bing tiles - only the colour is measured), smoothed by a majority over 40 m, splits every
+    field into its green / ripe / stubble / ploughed parcels."""
+    import os
+    import aerial as AE
+    import trackcfg as TC_
+    from pyproj import Transformer
+    H, W = fid.shape
+    sub = fid[::step, ::step]
+    iy, ix = np.nonzero(sub >= 0)
+    if not len(iy):
+        return fid, fields
+    to_ll = Transformer.from_crs(32633, 4326, always_xy=True)
+    xs = x0 + (ix * step + step / 2.0) * res + ox
+    ys = y0 + (iy * step + step / 2.0) * res + oy
+    lo, la = to_ll.transform(xs, ys)
+    rgb = AE.low_sample(TC_.CACHE, np.asarray(lo), np.asarray(la))
+    r, g, b = rgb[:, 0], rgb[:, 1], rgb[:, 2]
+    exg, lum = 2 * g - r - b, (r + g + b) / 3
+    # 0 green (meadow-like crop), 1 dark green (maize), 2 ripening / mixed (wheat), 3 stubble, 4 ploughed
+    c = np.full(len(r), 2, np.int64)
+    c[exg >= 30] = 0
+    c[(exg >= 30) & (lum < 55)] = 1
+    low = exg < 15
+    c[low & (lum >= 100)] = 3
+    c[low & (lum < 100) & (r - g > -5)] = 4
+    c[~np.isfinite(lum)] = 2
+    K = 5
+    grid = np.full(sub.shape, -1, np.int64)
+    grid[iy, ix] = c
+    # majority over a win x win window (counts per class by summed-area tables)
+    best, bestn = np.full(sub.shape, -1, np.int64), np.full(sub.shape, -1.0)
+    h = win // 2
+    for k in range(K):
+        a = (grid == k).astype(np.float32)
+        S = np.pad(a, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+        yy, xx = np.arange(a.shape[0]), np.arange(a.shape[1])
+        y0_, y1_ = np.clip(yy - h, 0, a.shape[0]), np.clip(yy + h + 1, 0, a.shape[0])
+        x0_, x1_ = np.clip(xx - h, 0, a.shape[1]), np.clip(xx + h + 1, 0, a.shape[1])
+        cnt = S[y1_][:, x1_] - S[y0_][:, x1_] - S[y1_][:, x0_] + S[y0_][:, x0_]
+        better = cnt > bestn
+        best[better], bestn[better] = k, cnt[better]
+    best[grid < 0] = -1
+    full = np.repeat(np.repeat(best, step, 0), step, 1)[:H, :W]
+    crop_of = {0: "alfalfa", 1: "maize", 2: "wheat", 3: "stubble", 4: "plowed"}
+    new_fields, remap = [], {}
+    fid_new = np.full_like(fid, -1)
+    m = fid >= 0
+    pair = fid[m] * K + np.where(full[m] >= 0, full[m], 2)
+    uniq, inv = np.unique(pair, return_inverse=True)
+    for j, pk in enumerate(uniq):
+        f0 = fields[int(pk // K)]
+        crop = crop_of[int(pk % K)]
+        nf = dict(f0, crop=crop)
+        nf["mat"] = IDX["%s_%s" % (CROP_MAT[crop], nf["orient"])] if crop in CROP_MAT else IDX["terrain_alfalfa"]
+        new_fields.append(nf)
+    fid_new[m] = inv
+    from collections import Counter
+    cc = Counter(crop_of[int(k % K)] for k in uniq)
+    print("[track] land use: %d OSM fields -> %d parcels from the aerial photo's colours (%s)" % (
+        len(fields), len(new_fields), ", ".join("%s %d" % kv for kv in cc.most_common())))
+    return fid_new, new_fields
 
 
 def conifer_share(lu, px, py):
@@ -410,4 +480,48 @@ def roadside_hedges(specs, x, y, nx, ny, tx, ty, s_arc, hwv, ok_mask, shrub_h, d
                     continue
                 out.append(_shrub(rng, x[i] + sd * nx[i] * off + tx[i] * al, y[i] + sd * ny[i] * off + ty[i] * al,
                                   h, shrub_h, MANTLE_KEYS))
+    return out
+
+
+def street_mantle(lu, ways, edge_dist, shrub_h, step=2.2, max_dist=35.0, seed=23):
+    """the forest edge along the open world's country roads (the driver, v80, Mapillary: where a wood meets the
+    road it is a dense green wall from the ground up - hazel, hornbeam, bramble - not bare trunks over brown floor).
+    For every country road (w["rural"]) both sides: the first cell of the tree cover (>= 35 %) within max_dist m;
+    tall grass and nettles in front of it, then two rows of 1.5-5 m shrubs. -> [(x, y, scale, key)]"""
+    rng = np.random.default_rng(seed)
+    out = []
+    tcd = lu.get("tcd")
+    if tcd is None:
+        return out
+    for w in ways:
+        if not w.get("rural") or len(w["P"]) < 3:
+            continue
+        P = np.asarray(w["P"], float)
+        L = np.r_[0, np.cumsum(np.hypot(*np.diff(P, axis=0).T))]
+        s = np.arange(1.0, L[-1], step)
+        C = np.c_[np.interp(s, L, P[:, 0]), np.interp(s, L, P[:, 1])]
+        T = np.gradient(C, axis=0)
+        T /= np.maximum(np.linalg.norm(T, axis=1, keepdims=True), 1e-9)
+        N = np.c_[-T[:, 1], T[:, 0]]
+        half = w["w"] / 2
+        for side in (1.0, -1.0):
+            first = np.full(len(C), np.nan)
+            for d in np.arange(half + 1.5, half + max_dist, 1.5):
+                todo = np.isnan(first)
+                if not todo.any():
+                    break
+                Q = C + N * side * d
+                first[todo & (sample_raster(lu, tcd, Q[:, 0], Q[:, 1]) >= 35)] = d
+            ok = np.nonzero(~np.isnan(first))[0]
+            for k in ok:
+                d0 = max(first[k] - 1.0, half + 1.6)
+                for off, prob, h0, h1, keys in ((-0.6, 0.55, 0.6, 1.3, ("nettle_a", "tallgrass_a")),
+                                                (0.6, 0.8, 1.5, 3.2, MANTLE_KEYS),
+                                                (2.4, 0.65, 2.5, 5.0, MANTLE_KEYS)):
+                    if rng.random() > prob:
+                        continue
+                    q = C[k] + N[k] * side * (d0 + off + rng.uniform(-0.5, 0.5)) + T[k] * rng.uniform(-1.1, 1.1)
+                    if edge_dist(float(q[0]), float(q[1])) < 1.2:
+                        continue
+                    out.append(_shrub(rng, q[0], q[1], rng.uniform(h0, h1), shrub_h, keys))
     return out

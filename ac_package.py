@@ -14,6 +14,11 @@ from PIL import Image, ImageDraw
 
 import kn5_writer as K
 
+# a second, invisible road surface UNDER_SKIN m below every road collision mesh: cars with a thin body collider
+# (the driver's lexus_is200_tte: a 10 cm slab) went through the one-sided road surface at speed after a bump and
+# fell under it (v79: road 8 after the VEDA gate, the 73115 straight, Csikolegelo). The lower skin faces up too,
+# so a collider that got through the top one is pushed back up.
+UNDER_SKIN = 0.18
 # ksTree lighting: Kunos forests use ksAmbient 0.20-0.38 / ksDiffuse 0.18-0.22 (ks_highlands)
 TREE_AMB, TREE_DIF = 0.30, 0.20
 
@@ -57,6 +62,8 @@ def write_kn5_file(path, root_name, records, dummies, tex_dir, cache_dir, sprite
         for m in rec["mats"]:
             if m not in used:
                 used.append(m)
+    if UNDER_SKIN and "tree_collision" not in used:
+        used.append("tree_collision")                        # (the road under-skin's invisible material)
     for m in used:
         if m not in table:
             raise KeyError("no KN5 material definition for %r" % m)
@@ -124,6 +131,13 @@ def write_kn5_file(path, root_name, records, dummies, tex_dir, cache_dir, sprite
                            renderable=0 if mname == "tree_collision" else 1,
                            lod=(0.0, 170.0) if plant else (0.0, 2200.0) if far_tree else (0.0, 0.0))
                 n_pieces += 1
+                if key == "ROAD" and UNDER_SKIN:
+                    c = counters[key] = counters.get(key, 0) + 1
+                    nm2 = "%02d%s" % (c % 100, key) + ("%03d" % (c // 100) if c >= 100 else "")
+                    Vd = Vp.copy()
+                    Vd[:, 1] -= UNDER_SKIN
+                    w.add_mesh(nm2, Vd, Np, UVp, Tp, Fl, "tree_collision", cast_shadow=0, renderable=0)
+                    n_pieces += 1
     size = w.write(path)
     log("kn5: %s  %.0f MB | %d meshes, %d dummies, %.2f M vertices, %.2f M triangles" % (
         os.path.basename(path), size / 1e6, w.stats["meshes"], w.stats["dummies"], w.stats["verts"] / 1e6,
