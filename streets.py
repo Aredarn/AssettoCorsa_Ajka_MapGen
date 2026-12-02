@@ -2292,3 +2292,78 @@ def country_guardrails(B, S, r_max=130.0, drop_min=1.6, min_len=24.0):
                         u = v + 1
                 i = j + 1
     B.notes["country_guardrail_m"] = int(n_m)
+
+
+def _walk_street(B, S, a, b, step=3.0):
+    """the street line from point a to point b (local), following the nearest street samples - for laying a
+    surveyed guardrail along the real road. -> (C (n, 2) centre line, hw (n,)) or None"""
+    idx = getattr(B, "sidx", None) or Index(S)
+    k, d = idx.query(float(a[0]), float(a[1]), 3)
+    if k is None or d > 25.0:
+        return None
+    straight = float(np.hypot(*(np.asarray(b) - a)))
+    C, H = [], []
+    p = np.asarray(a, float)
+    prev = (np.asarray(b) - p) / max(straight, 1e-9)
+    walked = 0.0
+    while walked < straight * 1.6 + 60.0:
+        k, d = idx.query(float(p[0]), float(p[1]), 3)
+        if k is None or d > 30.0:
+            break
+        q = np.array([S["sx"][k], S["sy"][k]])
+        k0, k1 = max(k - 1, 0), min(k + 1, len(S["sx"]) - 1)
+        if S["swid"][k0] != S["swid"][k]:
+            k0 = k
+        if S["swid"][k1] != S["swid"][k]:
+            k1 = k
+        t = np.array([S["sx"][k1] - S["sx"][k0], S["sy"][k1] - S["sy"][k0]])
+        if np.hypot(*t) < 1e-6:
+            t = prev
+        t = t / max(np.hypot(*t), 1e-9)
+        if t @ prev < 0:
+            t = -t
+        C.append(q)
+        H.append(float(S["shw"][k]))
+        if np.hypot(*(q - b)) < step * 1.5:
+            break
+        p = q + t * step
+        prev = t
+        walked += step
+    if len(C) < 3 or np.hypot(*(C[-1] - np.asarray(b))) > 30.0:
+        return None
+    return np.array(C), np.array(H)
+
+
+def survey_guardrails(B, S, segs):
+    """the W-beam guardrails where they really stand (Mapillary / Street View survey of the open roads:
+    cache_ajka/mly_open_guardrails_visual.json, session mly-objektumok): [(a (x, y), b (x, y), side 'bal'/'jobb')],
+    side as seen travelling from a to b. A rail already in a dual road's median is not doubled."""
+    import touge as TG
+    n_m, n_s = 0.0, 0
+    for a, b, side in segs:
+        r = _walk_street(B, S, np.asarray(a, float), np.asarray(b, float))
+        if r is None:
+            continue
+        C, H = r
+        for _ in range(2):
+            C[1:-1] = 0.25 * C[:-2] + 0.5 * C[1:-1] + 0.25 * C[2:]
+        tng, nrm = _frame(C)                               # nrm: left of the travel direction a -> b
+        sg = 1.0 if side == "bal" else -1.0
+        Q = C + nrm * sg * (H[:, None] + 0.75)
+        if in_median(S, Q[len(Q) // 2][None])[0]:
+            continue
+        clear = np.array([B.sidx.edge_dist(float(q[0]), float(q[1])) > 0.4 for q in Q])
+        u = 0
+        while u < len(Q):
+            if not clear[u]:
+                u += 1
+                continue
+            v = u
+            while v + 1 < len(Q) and clear[v + 1]:
+                v += 1
+            if v - u >= 3:
+                n_m += TG._rail(B, S, Q[u:v + 1], nrm[u:v + 1] * sg)
+            u = v + 1
+        n_s += 1
+    B.notes["survey_guardrail_m"] = int(n_m)
+    B.notes["survey_guardrail_runs"] = n_s

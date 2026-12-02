@@ -1501,6 +1501,49 @@ class DetailBuilder:
             self.notes["mapillary_" + k] = v
 
     # ------------------------------------------------------------ small things
+    def mapillary_open(self, feats):
+        """the Mapillary detections along the open world's roads (cache_ajka/mly_open_features.json, session
+        mly-objektumok): utility and lamp poles, and the traffic signs whose type is known, facing the traffic of
+        their side of the nearest street, kept off the asphalt. Advertising, bins and the "directions" signs (read
+        as km boards) are left out (the survey found them wrong or temporary)."""
+        n = {"pole": 0, "light": 0, "sign": 0}
+        keys = set(getattr(self, "mly_sign_keys", []) or [])
+        for value, px, py in feats:
+            v = str(value)
+            if v.startswith(("object--sign--advertisement", "object--trash-can", "information--", "complementary--")) or                     "general-directions" in v or "highway-interchange" in v:
+                continue
+            cx, cy, tx, ty, nx, ny, hw = self.road_frame(px, py)
+            sd = 1.0 if (px - cx) * nx + (py - cy) * ny >= 0 else -1.0
+            yaw = math.atan2(ty, tx)
+            if v.startswith("object--support--utility-pole"):
+                qx, qy = self.off_asphalt(px, py, 1.5)
+                z = self.ground(qx, qy)
+                self.g.box("det_concrete", (qx, qy, z - 0.6), (0.26, 0.2, 9.4), yaw=yaw, tile=2.7)
+                self.g.box("det_metal", (qx, qy, z + 8.25), (1.7, 0.08, 0.1), yaw=yaw, uv_full=True)
+                n["pole"] += 1
+            elif v.startswith("object--street-light"):
+                qx, qy = self.off_asphalt(px, py, 1.2)
+                z = self.ground(qx, qy)
+                vx, vy = -nx * sd, -ny * sd
+                self.g.box("det_metal", (qx, qy, z - 0.4), (0.14, 0.14, 7.0), uv_full=True)
+                self.g.box("det_metal", (qx + vx * 0.7, qy + vy * 0.7, z + 6.5), (1.4, 0.07, 0.07), yaw=math.atan2(vy, vx), uv_full=True)
+                self.g.box("det_lamp", (qx + vx * 1.35, qy + vy * 1.35, z + 6.32), (0.5, 0.2, 0.14), yaw=math.atan2(vy, vx), uv_full=True)
+                n["light"] += 1
+            elif v.startswith(("regulatory--", "warning--")):
+                key = DT.mly_sign_key(v)
+                if not key:
+                    continue
+                w_, h_, zb_ = DT.mly_sign_size(key)
+                qx, qy = self.off_asphalt(px, py, 1.0)
+                face = (tx * sd, ty * sd)                     # towards the drivers coming on that side
+                import city as CT_
+                CT_.sign(self, np.array([qx, qy]), face, ["det_sg_" + key], h_top=zb_ + h_, size=w_)
+                keys.add(key)
+                n["sign"] += 1
+        self.mly_sign_keys = sorted(keys)
+        for k, v in n.items():
+            self.notes["mly_open_" + k] = v
+
     def crosses_memorials(self, items):
         n = 0
         for kind, px, py in items:
@@ -1971,7 +2014,10 @@ def build(ctx, elements, mly_feats=None):
         try:
             ST.deck(B, B.S, ctx["near_loop"])                 # road bridges over a street in a cutting
             ST.median_rails(B, B.S)                           # dual carriageways: a guardrail down the median
-            ST.country_guardrails(B, B.S)                     # bends and embankments of the country roads
+            if ctx.get("survey_rails"):                        # the guardrails where they really stand (survey)
+                ST.survey_guardrails(B, B.S, ctx["survey_rails"])
+            else:
+                ST.country_guardrails(B, B.S)                 # bends and embankments of the country roads
         except Exception as e:  # noqa
             import traceback
             print("[track] road bridges failed:", e)
@@ -2041,6 +2087,8 @@ def build(ctx, elements, mly_feats=None):
     B.power_lines(data["power"])
     if mly_local:
         B.mapillary(mly_local)
+    if ctx.get("mly_open") and B.S is not None:
+        B.mapillary_open(ctx["mly_open"])
     B.crosses_memorials(data["items"])
     B.fences(data["fences"])
     B.garden_trees(data["buildings"], data["tree_rows"], data["tree_nodes"], [b["poly"] for b in data["buildings"]])
