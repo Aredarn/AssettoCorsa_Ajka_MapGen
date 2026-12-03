@@ -3196,6 +3196,24 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             for la_, lo_, r_ in TC.T.get("city_centres", ()):
                 cx_, cy_ = to_local(np.array([lo_]), np.array([la_]))
                 ctx["city_centres"].append((float(cx_[0]), float(cy_[0]), float(r_)))
+            # the open roads' Mapillary objects and the surveyed guardrails (session mly-objektumok, v82)
+            try:
+                of_ = load_json(os.path.join(CACHE_DIR, "mly_open_features.json")) or []
+                if of_:
+                    ox_, oy_ = to_local(np.array([r_[1] for r_ in of_]), np.array([r_[2] for r_ in of_]))
+                    ctx["mly_open"] = [(r_[0], float(a_), float(b_)) for r_, a_, b_ in zip(of_, np.ravel(ox_), np.ravel(oy_))]
+                gr_ = load_json(os.path.join(CACHE_DIR, "mly_open_guardrails_visual.json")) or []
+                sr_ = []
+                for g_ in gr_:
+                    (la0_, lo0_), (la1_, lo1_) = g_["start"], g_["end"]
+                    a_ = np.ravel(to_local(np.array([lo0_]), np.array([la0_]))); b_ = np.ravel(to_local(np.array([lo1_]), np.array([la1_])))
+                    for sd_ in (("bal", "jobb") if g_["side"] in ("both", "bal+jobb", "mindket") else (g_["side"],)):
+                        sr_.append(((float(a_[0]), float(a_[1])), (float(b_[0]), float(b_[1])), sd_))
+                if sr_:
+                    ctx["survey_rails"] = sr_
+                log("mapillary (open roads): %d objects, %d surveyed guardrail runs" % (len(ctx.get("mly_open", ())), len(sr_)))
+            except Exception as e:  # noqa
+                log("mapillary (open roads) skipped:", e)
             mly_feats = []
             mp = os.path.join(CACHE_DIR, "mly_loop_features.json")       # whole loop (mly_tiles.py)
             if not os.path.exists(mp):
@@ -3426,6 +3444,47 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                     sm_ = [f_ for f_, o_ in zip(sm_, oks_) if o_]
                     extra_trees = extra_trees + sm_
                     log("forest edge along the country roads: %d shrubs, nettles and tufts" % len(sm_))
+                # single trees, tree rows and hedges beside the country roads measured on the aerial photo (session
+                # fasorok, cache_ajka/roadside_trees.json: crown and height from the shadow) - the 10 m tree cover
+                # misses the one-row belts
+                rt_ = load_json(os.path.join(CACHE_DIR, "roadside_trees.json"))
+                if rt_:
+                    rngR = np.random.default_rng(77)
+                    tr_ = np.array([t_[:4] for t_ in rt_.get("trees", [])], float).reshape(-1, 4)
+                    tcd_ = np.asarray(rt_.get("trees_tcd") or [0] * len(tr_), float)
+                    n_t_ = n_b_ = 0
+                    if len(tr_):
+                        xs_, ys_ = to_local(tr_[:, 0], tr_[:, 1])
+                        for (x_, y_), (_, _, cr_, h_), tc_ in zip(np.c_[np.ravel(xs_), np.ravel(ys_)], tr_, tcd_):
+                            if tc_ >= 50:
+                                continue                          # (inside a wood: the tree cover places it)
+                            if h_ < 5.0:
+                                extra_trees.append(landuse_build._shrub(rngR, x_, y_, max(0.8, h_), shrub_h, landuse_build.MANTLE_KEYS))
+                            else:
+                                extra_trees.append((float(x_), float(y_), float(np.clip(h_ / 15.0, 0.4, 1.35))))
+                            n_t_ += 1
+                    for k_, ring_ in enumerate(rt_.get("belts", [])):
+                        R_ = np.asarray(ring_, float)
+                        if len(R_) < 3:
+                            continue
+                        bx_, by_ = to_local(R_[:, 0], R_[:, 1])
+                        Pb_ = np.c_[np.ravel(bx_), np.ravel(by_)]
+                        hb_ = float((rt_.get("belt_h") or [6.0] * (k_ + 1))[k_] if k_ < len(rt_.get("belt_h") or []) else 6.0)
+                        import matplotlib.path as _mpb
+                        pth_ = _mpb.Path(Pb_)
+                        gx_, gy_ = np.meshgrid(np.arange(Pb_[:, 0].min(), Pb_[:, 0].max() + 1, 5.0),
+                                               np.arange(Pb_[:, 1].min(), Pb_[:, 1].max() + 1, 5.0))
+                        G_ = np.c_[gx_.ravel(), gy_.ravel()] + rngR.uniform(-1.8, 1.8, (gx_.size, 2))
+                        G_ = G_[pth_.contains_points(G_)]
+                        for x_, y_ in G_:
+                            hh_ = hb_ * rngR.uniform(0.7, 1.15)
+                            if hh_ < 5.0:
+                                extra_trees.append(landuse_build._shrub(rngR, x_, y_, max(0.8, hh_), shrub_h, landuse_build.MANTLE_KEYS))
+                            else:
+                                extra_trees.append((float(x_), float(y_), float(np.clip(hh_ / 15.0, 0.4, 1.3))))
+                            n_b_ += 1
+                    log("roadside trees from the aerial photo: %d single trees, %d trees / shrubs in %d belts" % (
+                        n_t_, n_b_, len(rt_.get("belts", []))))
             if shrub_h and TC.T.get("hedges"):
                 hd_ = landuse_build.roadside_hedges(TC.T["hedges"], x, y, nx, ny, tx, ty, s_arc, hwv, ditch, shrub_h,
                                                     (DITCH_FROM + DITCH_WIDTH + 0.7) if ditch is not None else 2.5)
