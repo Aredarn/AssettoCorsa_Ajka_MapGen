@@ -512,6 +512,8 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
             w0 = w
             w = float(np.clip(aw[e["id"]], max(3.0, 0.7 * w0), min(9.0, 1.4 * w0)))
             n_fix += 1
+        if e["id"] in forest and e["id"] not in aw and not t.get("width") and e["id"] not in touge_ids:
+            w = min(w, 3.6)                           # a forestry road outside the touge: 3-3.5 m, unmarked (survey v83)
         if e["id"] in way_w_:                         # the map's own widths (trackcfg way_widths: narrow tracks)
             w = float(way_w_[e["id"]])
         if ring:
@@ -540,6 +542,7 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
                         (t.get("highway") == "track" and t.get("surface") != "asphalt" and
                          t.get("tracktype") in ("grade2", "grade3", "grade4", "grade5")) or e["id"] in gravel_ids_
                     ways.append(dict(P=Q, w=w, prio=prio, id=int(e["id"]), cls=cls, ring=ring, gravel=bool(gravel_),
+                                     forest=bool(e["id"] in forest and e["id"] not in touge_ids),
                                      lanes=_lanes(t) if cls in MARKED else 0,
                                      oneway=t.get("oneway") == "yes" or ring, name=t.get("name", ""),
                                      service=t.get("service", "") if cls == "service" else "",
@@ -1847,6 +1850,8 @@ def paint(B, S, near_loop, dash=3.0, gap=6.0):
         tg_ = bool(w.get("touge")) and w["w"] >= 4.7          # (the narrow forestry roads have no markings)
         if w.get("touge") and not tg_:
             continue
+        if w.get("forest") or w.get("gravel"):
+            continue                                       # forestry / gravel roads: no markings at all
         if not (ring or w["cls"] in MARKED or wide or tg_):
             continue
         dash_, gap_, solid_m = (dash, gap, 16.0) if (w["cls"] in MARKED or tg_) else (2.0, 4.0, 9.0)

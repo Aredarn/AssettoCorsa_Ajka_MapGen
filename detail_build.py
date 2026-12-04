@@ -1376,7 +1376,10 @@ class DetailBuilder:
             for k, (px, py) in enumerate(P):
                 i, d = self.nearest(px, py)
                 if d > 160:
-                    poles.append(None)
+                    if self.sidx is None or self.road_dist(px, py) - self.hw > 160:     # (the open roads count too)
+                        poles.append(None)
+                        continue
+                    poles.append((px, py, self.ground(px, py)))        # off the loop: where the line really runs
                     continue
                 if d < self.hw + 1.2:                                  # never on the carriageway
                     side = self.side_of_road(i, px, py)
@@ -2085,6 +2088,30 @@ def build(ctx, elements, mly_feats=None):
     B.delineators(all_j)
     B.guardrails(bridge_runs(data["bridges"], B.nearest, B.stretch, B.N, B.hw), data["streams"])
     B.power_lines(data["power"])
+    try:                                                              # the open world: the lines of the whole area
+        extra_pw_ = []
+        have_ = {tuple(np.round(l_[0]).astype(int)) for l_ in data["power"] if len(l_)}
+        for el_ in ctx.get("area_elements") or ():
+            t_ = el_.get("tags", {})
+            if el_.get("type") != "way" or t_.get("power") not in ("minor_line", "line") or not el_.get("geometry"):
+                continue
+            g_ = [p_ for p_ in el_["geometry"] if p_]
+            if len(g_) < 2:
+                continue
+            xx_, yy_ = to_local(np.array([p_["lon"] for p_ in g_]), np.array([p_["lat"] for p_ in g_]))
+            L_ = np.c_[np.ravel(xx_), np.ravel(yy_)]
+            if tuple(np.round(L_[0]).astype(int)) in have_:
+                continue
+            if t_.get("power") == "line" and t_.get("voltage") and float(str(t_["voltage"]).split(";")[0] or 0) >= 100000:
+                continue                                              # (the high-voltage lines are the pylons')
+            extra_pw_.append(L_)
+        if extra_pw_:
+            n0_ = (B.notes.get("power_poles", 0), B.notes.get("power_spans", 0))
+            B.power_lines(extra_pw_)
+            B.notes["power_poles"] += n0_[0]
+            B.notes["power_spans"] += n0_[1]
+    except Exception as e:  # noqa
+        print("[track] open-world power lines skipped:", e)
     if mly_local:
         B.mapillary(mly_local)
     if ctx.get("mly_open") and B.S is not None:

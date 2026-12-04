@@ -611,9 +611,12 @@ def dress(B, S):
     import roadnet as NET
     g = B.g
     n_rail = n_chev = n_del = 0
+    import trackcfg as TCd_
+    dr_ = TCd_.T.get("touge", {}).get("dress", {}) or {}
     for n, w in enumerate(S["ways"]):
         if not w.get("touge") or len(w["P"]) < 6:
             continue
+        gravel_ = bool(w.get("gravel"))
         P = w["P"]
         L = _arc(P)
         s = np.arange(0.0, L[-1], 2.0)
@@ -646,17 +649,18 @@ def dress(B, S):
                     rail[i:j + 1] = True
                     n_rail += _rail(B, S, C[i:j + 1] + nrm[i:j + 1] * sd * (half + 0.75), nrm[i:j + 1] * sd)
                 i = j + 1
-            # delineators every 24 m where there is no rail
+            # delineators every 24 m where there is no rail (the real forest roads have none: the driver's survey
+            # v82 - only the asphalt touge roads, and not at all when trackcfg touge.dress.delineators is False)
             for q in range(6, len(s) - 4, 12):
-                if rail[q] or not free[q]:
+                if rail[q] or not free[q] or gravel_ or not dr_.get("delineators", True):
                     continue
                 p = C[q] + nrm[q] * sd * (half + 0.9)
                 g.box("det_delineator", (p[0], p[1], B.ground(*p) - 0.1), (0.06, 0.12, 1.1), yaw=math.atan2(tg[q, 1], tg[q, 0]), uv_full=True)
                 n_del += 1
-        # chevrons along the outside of every bend tighter than 48 m
+        # chevrons along the outside of every bend tighter than 48 m (not on the gravel forest roads: the survey v82)
         i = 0
         while i < len(s):
-            if abs(k[i]) < 1 / 48.0:
+            if gravel_ or not dr_.get("chevrons", True) or abs(k[i]) < 1 / 48.0:
                 i += 1
                 continue
             j = i

@@ -3778,6 +3778,37 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             pz = np.r_[pz, [ground_fn(a_, b_) for a_, b_ in et[:, :2]]]
             far_band = next(i_ for i_, b_ in enumerate(TREE_BANDS) if b_[2] != "near")
             pb = np.r_[pb, np.full(len(et), far_band)]
+        try:
+            # the clearings under the power lines (the survey v83: trees stood on the line routes in the woods): no
+            # tree within 12 m of an OSM power=line / minor_line that runs outside the villages
+            from PIL import Image as _ImP, ImageDraw as _DrP
+            pw_ = []
+            for e_ in (load_json(os.path.join(CACHE_DIR, "osm_area.json")) or {}).get("elements", []):
+                if e_.get("type") == "way" and e_.get("tags", {}).get("power") in ("line", "minor_line") and e_.get("geometry"):
+                    g_ = [p_ for p_ in e_["geometry"] if p_]
+                    if len(g_) >= 2:
+                        a_, b_ = to_m.transform([p_["lon"] for p_ in g_], [p_["lat"] for p_ in g_])
+                        pw_.append(np.c_[np.asarray(a_) - ox, np.asarray(b_) - oy])
+            if pw_ and len(px):
+                cl2_ = 4.0
+                gx0_, gy0_ = float(px.min()) - 20, float(py.min()) - 20
+                Wg_, Hg_ = int((float(px.max()) - gx0_) / cl2_) + 3, int((float(py.max()) - gy0_) / cl2_) + 3
+                img_ = _ImP.new("L", (Wg_, Hg_), 0)
+                dg_ = _DrP.Draw(img_)
+                for L_ in pw_:
+                    dg_.line([((a_ - gx0_) / cl2_, (b_ - gy0_) / cl2_) for a_, b_ in L_], fill=255, width=int(24.0 / cl2_))
+                mg_ = np.asarray(img_) > 0
+                cc_ = np.clip(((px - gx0_) / cl2_).astype(np.int64), 0, Wg_ - 1)
+                rr_ = np.clip(((py - gy0_) / cl2_).astype(np.int64), 0, Hg_ - 1)
+                keep_ = ~mg_[rr_, cc_]
+                if st_idx is not None:                                # (in a village the lines run among the trees)
+                    keep_ |= np.array([st_idx.edge_dist(float(a_), float(b_)) < 15.0 for a_, b_ in zip(px, py)], bool)
+                keep_[n_forest:] = True                              # (only the woods' trees: the extras are keyed by position)
+                n_forest = int(keep_[:n_forest].sum())
+                log("power line clearings: %d trees removed" % int((~keep_).sum()))
+                px, py, pz, pb = px[keep_], py[keep_], pz[keep_], pb[keep_]
+        except Exception as e:  # noqa
+            log("power line clearings skipped:", e)
         n_tr = len(px)
         # species: smooth patches of conifer plantation among broadleaf woods
         if lu is not None and "dlt" in lu:

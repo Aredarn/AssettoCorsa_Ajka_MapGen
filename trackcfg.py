@@ -123,6 +123,8 @@ TRACKS = {
                          371605644, 301607880, 112179497, 672533091, 1208695579, 684621315, 119580327, 672533089, 684621313, 889238368, 307937502, 684621312,
                          369690212, 112179488, 308702992, 369690210, 307937496, 533313528),   # Urkut - Kab-hegy (the TV tower road) - Sarcsi
                    # (Mapillary 2019: a narrow forestry road, no markings, grass and bushes at its edges)
+                   # the real forest roads have no delineators / chevrons (the 360 survey, v82): only on asphalt ones
+                   dress=dict(delineators=False, chevrons=True),
                    widths={**{k: 4.2 for k in (244955092, 513098553, 513098552, 350341900, 244955089, 414711595, 414711590,
                                             119580349, 369690214, 414711582, 414711594, 369690216,
                                             672533090, 368260880, 74329077, 112179497, 672533091, 684621312,
