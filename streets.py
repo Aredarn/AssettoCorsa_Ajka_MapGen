@@ -516,9 +516,11 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
             w = min(w, 3.6)                           # a forestry road outside the touge: 3-3.5 m, unmarked (survey v83)
         if e["id"] in way_w_:                         # the map's own widths (trackcfg way_widths: narrow tracks)
             w = float(way_w_[e["id"]])
+        if cls != "cycleway":
+            w = float(w) * float(TC_.T.get("width_scale", 1.0))     # wider roads (the driver, v84)
         if ring:
             # a roundabout's circulatory carriageway: one wide lane, and it has priority over every arm
-            w, prio = RING_W, RING_PRIO
+            w, prio = RING_W * float(TC_.T.get("width_scale", 1.0)), RING_PRIO
         _, d = near_loop(P)
         on_loop = d < hw * 0.8                         # this piece IS the loop road
         far = d > reach

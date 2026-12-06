@@ -83,11 +83,13 @@ def mark(S, log=print):
             P[n][j] = p + nrm * o * (gain - 1.0) * w
             mx = max(mx, abs(o * (gain - 1.0) * w))
         log("touge: bend at (%.0f, %.0f) made bigger (x%.1f, moved up to %.1f m)" % (bx, by, gain, mx))
+    import trackcfg as TCd0_
     for n in tw:
         w = S["ways"][n]
         w["touge"] = True
         w["town"] = False
-        w["w"] = max(w["w"], float((c.get("widths") or {}).get(w["id"], c.get("width", 5.8))))
+        w["w"] = max(w["w"], float((c.get("widths") or {}).get(w["id"], c.get("width", 5.8))) *
+                     float(TCd0_.T.get("width_scale", 1.0)))
         w["P"] = P[n]
         S["sx"][off[n]:off[n + 1]], S["sy"][off[n]:off[n + 1]] = P[n][:, 0], P[n][:, 1]
         S["shw"][off[n]:off[n + 1]] = w["w"] / 2

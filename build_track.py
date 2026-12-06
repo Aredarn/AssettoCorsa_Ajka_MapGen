@@ -48,9 +48,10 @@ OUT_DIR = TC.OUT
 OUT_NAME = TC.T["out_name"]
 
 CRS_EPSG = 32633      # UTM 33N, metres. (Hungary's EOV would be 23700.)
-ROAD_WIDTH = float(TC.T.get("road_width", 7.0))      # m, the widest carriageway of the map
-ROAD_REF_W = TC.T["road_ref_w"]                                                             # m, by road number
-ROAD_CLASS_W = {"trunk": 7.0, "primary": 7.0, "secondary": 6.0, "tertiary": 5.6}            # fallback by class
+WIDTH_SCALE = float(TC.T.get("width_scale", 1.0))     # every carriageway wider by this factor (trackcfg)
+ROAD_WIDTH = float(TC.T.get("road_width", 7.0)) * WIDTH_SCALE   # m, the widest carriageway of the map
+ROAD_REF_W = {k_: v_ * WIDTH_SCALE for k_, v_ in TC.T["road_ref_w"].items()}                # m, by road number
+ROAD_CLASS_W = {k_: v_ * WIDTH_SCALE for k_, v_ in {"trunk": 7.0, "primary": 7.0, "secondary": 6.0, "tertiary": 5.6}.items()}   # fallback by class
 ROAD_STEP = 2.0       # m between centreline samples
 SMOOTH_XY = 2.5       # m, gaussian sigma applied to the OSM polyline
 SMOOTH_Z = 20.0       # m, gaussian sigma applied to the road height profile
@@ -127,7 +128,7 @@ N_PIT = 12               # AC_PIT_0..n    (placeholders: there is no pit lane ye
 START_ROW_M = 7.0        # distance between grid rows
 START_LANE_M = 1.75      # grid slots alternate between +/- this lateral offset
 TRACK_TITLE = TC.T["title"]
-TRACK_DESC = TC.T["desc"] + TC.CREDITS
+TRACK_DESC = TC.T["desc"] + TC.CREDITS + (TC.LIDAR_CREDIT if TC.T.get("dem_lidar") else "")
 
 EXPORT_FBX = True        # also export an FBX (for editing in KS Editor); the .kn5 below does not need it
 WRITE_KN5 = True         # write the .kn5 directly and zip the track for Content Manager
@@ -372,8 +373,66 @@ class TerrariumDem:
                 (h[iy + 1, ix] * (1 - fx) + h[iy + 1, ix + 1] * fx) * fy)
 
 
+class LidarDtm:
+    """Bare-earth LiDAR terrain model on a regular grid (trackcfg "dem_lidar": a GeoTIFF + .tfw world file and its
+    EPSG code), e.g. the Lechner Knowledge Center 25 m DTM of Veszprem county (EOV, CC BY 4.0). Unlike the radar
+    models (SRTM / Terrarium, GLO-30) it has no tree or building tops in it (Ajka 7339 km 9: Terrarium +10 m over a
+    wood). Cells <= 0 (outside the county) and points off the grid fall back to the given DEM; the two are blended
+    over `edge` metres so no step shows at the county line. Same level as Terrarium in the open (+0.02 m)."""
+
+    def __init__(self, tif, epsg, fallback, edge=150.0):
+        from PIL import Image
+        from pyproj import Transformer
+        Image.MAX_IMAGE_PIXELS = None
+        self.a = np.asarray(Image.open(tif), np.float32)
+        t = [float(v) for v in open(os.path.splitext(tif)[0] + ".tfw").read().split()]
+        self.dx, self.dy, self.x0, self.y0 = t[0], t[3], t[4], t[5]
+        self.tr = Transformer.from_crs(4326, int(epsg), always_xy=True)
+        self.fb = fallback
+        self.edge = edge
+        ok = self.a > 0
+        # weight 1 well inside the data, 0 at its edge (box-blurred mask, separable)
+        k = max(1, int(round(edge / abs(self.dx))))
+        w = ok.astype(np.float32)
+        for ax in (0, 1):
+            c = np.cumsum(np.pad(w, [(k + 1, k) if i == ax else (0, 0) for i in range(2)], mode="constant"), axis=ax)
+            w = (np.take(c, range(2 * k + 1, c.shape[ax]), axis=ax) -
+                 np.take(c, range(0, c.shape[ax] - 2 * k - 1), axis=ax)) / (2 * k + 1)
+        self.w = np.where(ok, np.clip((w - 0.5) * 2.0, 0, 1), 0).astype(np.float32)
+        log("DEM: LiDAR DTM %s %dx%d cells, %.0f m grid, %.1f%% with data; fallback Terrarium" % (
+            os.path.basename(tif), self.a.shape[1], self.a.shape[0], self.dx, 100 * ok.mean()))
+
+    def _bilin(self, g, c, r):
+        H, W = g.shape
+        c = np.clip(c, 0, W - 1.001); r = np.clip(r, 0, H - 1.001)
+        ic, ir = np.floor(c).astype(np.int64), np.floor(r).astype(np.int64)
+        fc, fr = c - ic, r - ir
+        return ((g[ir, ic] * (1 - fc) + g[ir, ic + 1] * fc) * (1 - fr) +
+                (g[ir + 1, ic] * (1 - fc) + g[ir + 1, ic + 1] * fc) * fr)
+
+    def sample(self, lon, lat):
+        lon, lat = np.asarray(lon, float), np.asarray(lat, float)
+        E, N = self.tr.transform(lon, lat)
+        c = (np.asarray(E) - self.x0) / self.dx
+        r = (np.asarray(N) - self.y0) / self.dy
+        H, W = self.a.shape
+        inside = (c >= 0) & (c <= W - 1) & (r >= 0) & (r <= H - 1)
+        w = np.where(inside, self._bilin(self.w, c, r), 0.0)
+        z = self._bilin(self.a, c, r)
+        out = np.asarray(self.fb.sample(lon, lat), float)
+        return np.where(w > 0, w * z + (1 - w) * out, out) if np.ndim(out) else (
+            float(w * z + (1 - w) * out) if w > 0 else float(out))
+
+
 def real_dem_provider(lon0, lat0, lon1, lat1):
-    return TerrariumDem(lon0, lat0, lon1, lat1, DEM_ZOOM, os.path.join(CACHE_DIR, "dem"))
+    terr = TerrariumDem(lon0, lat0, lon1, lat1, DEM_ZOOM, os.path.join(CACHE_DIR, "dem"))
+    li = TC.T.get("dem_lidar")
+    if li and os.path.exists(os.path.join(CACHE_DIR, li[0])):
+        try:
+            return LidarDtm(os.path.join(CACHE_DIR, li[0]), li[1], terr)
+        except Exception as e:  # noqa
+            log("LiDAR DTM skipped:", e)
+    return terr
 
 
 # ---------------------------------------------------------------- forest (OSM via Overpass)

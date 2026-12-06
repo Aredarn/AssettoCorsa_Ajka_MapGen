@@ -9,6 +9,8 @@ import os
 HERE = os.path.dirname(os.path.abspath(__file__))
 NAME = os.environ.get("TRACK", "bakony").strip().lower() or "bakony"
 
+LIDAR_CREDIT = (" Elevation based on LiDAR terrain data provided by Lechner Knowledge Center, resampled and "
+                "modified (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/).")
 CREDITS = (" Map data (c) OpenStreetMap contributors (ODbL); buildings partly from Microsoft Global ML Building "
            "Footprints (ODbL); elevation: Terrarium tiles (Mapzen / AWS open data); tree cover: Copernicus Land "
            "Monitoring Service HRL 2018 (c) European Union; land cover: ESA WorldCover 2021 (CC BY 4.0); street-level "
@@ -67,8 +69,12 @@ TRACKS = {
                          (10.8, 12.0, 60.0),     # into Devecser: up to ~181 m, down to the Torna valley (~175 m)
                          (16.2, 17.4, 80.0)],    # road 8: the dip below the 215 m crest
         profile_ignore_km=[(2.45, 2.95)],        # rail bridge + embankment: road level, the data shows the ground
-        canopy_correction=True,
-        canopy_fix_km=[(8.7, 9.9)],     # the wood before Devecser: flat in Street View, +10 m in the radar data
+        # elevation: Lechner LiDAR bare-earth DTM 25 m (Veszprem county, EOV), Terrarium outside it (v85). The DTM has
+        # no tree tops in it, so the radar canopy correction is off (it was the 7339 km 8.7-9.9 wood: +10 m in
+        # Terrarium, flat in Street View and in the DTM)
+        dem_lidar=("lechner/Veszprem_DTM_25m_opendata_V1.tif", 23700),
+        canopy_correction=False,
+        canopy_fix_km=[(8.7, 9.9)],     # (only used with canopy_correction, i.e. on the radar DEM)
         bare_spread_m=10.0,        # the white outer face of the red-mud reservoir dams (Street View, km 5.2)
         # open world: all streets of the towns and villages within the terrain are drivable (streets.py), with the
         # houses, lots and landmarks along them; the terrain reaches 1 km from the loop (OSM area cache: 1.15 km)
@@ -82,6 +88,8 @@ TRACKS = {
         # (east_corridor.json: road lines 70 m wide + round village areas). Between the villages: country roads
         # with the woods of the tree cover 200 m either side
         # kerbs and footpaths: Ajka (its whole boundary), Devecser, Herend; the villages have grass / gravel edges
+        # every carriageway wider by this factor (the driver, v84: "the roads are ~1.1 cars wide, 1.5-1.7 are wanted")
+        width_scale=1.45,
         kerb_towns=dict(files=["ajka_boundary.json"], circles=[(17.4364, 47.1041, 1300.0), (17.75138, 47.13426, 1060.0)]),
         # no pale limestone shoulder (that was road 8301 in the Bakony): here the grass meets the asphalt (Mapillary)
         shoulder=False,

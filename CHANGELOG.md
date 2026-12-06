@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v85** (2026-12-06 22:55): Terrain from the Lechner Knowledge Center LiDAR bare-earth DTM 25 m (Veszprem county, CC BY 4.0, credited in ui_track.json and the README), Terrarium as fallback; radar canopy correction off. Not yet checked in game.
 - **v84** (2026-12-04 09:28): Every carriageway 1.45x wider (width_scale); open-world power lines (400 poles) and no trees under power-line routes; narrow unmarked forest roads; no delineators or chevrons on gravel touge roads.
 - **v83** (2026-12-03 13:41): Single trees, tree rows and shrub belts measured on the aerial photo beside the country roads (13.8k trees, 2.5k belts). This commit also carries the code changes of v82's build_track.py (overwritten before v82 could be committed).
 - **v82** (2026-12-02 16:41): Open roads from the side sessions: Mapillary photo altitudes on the new roads (7074 points), aerial-measured centre lines and widths (1131 ways), 70 surveyed W-beam guardrail runs (11.9 km, replacing the bend/embankment rule), Mapillary poles, lamps and typed traffic signs along the open roads. Note: this build's own build_track.py was overwritten before it could be committed, so that file is not archived here; its changes arrive with the next version.

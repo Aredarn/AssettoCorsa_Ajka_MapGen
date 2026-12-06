@@ -37,7 +37,8 @@ Optional data keys (not in the repository, put them next to the scripts):
 - Code: GPL-3.0 (see `LICENSE`).
 - Map data © OpenStreetMap contributors, ODbL 1.0; building footprints partly from Microsoft Global ML Building
   Footprints (ODbL).
-- Elevation: Mapzen/AWS Terrain Tiles (Terrarium; SRTM, Copernicus and others).
+- Elevation: Lechner Knowledge Center (Lechner Tudásközpont) LiDAR bare-earth DTM, 25 m, Veszprém county (CC BY 4.0);
+  Mapzen/AWS Terrain Tiles (Terrarium; SRTM, Copernicus and others) as fallback.
 - Street-level data: Mapillary (CC BY-SA 4.0).
 - Land cover: ESA WorldCover 2021 (CC BY 4.0), Copernicus tree cover.
 - Textures: ambientCG and Poly Haven (CC0); car models after the Getoutlines blueprints (CC BY 4.0).
