@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v87** (2026-12-09 10:53): Paved Harskut connector: the backdrop cut for it. Note: this build's own trackcfg.py was edited again before it could be committed; it arrives in the next commit.
 - **v86** (2026-12-09 01:26): Merged-map preparation: seam at Herend (lon 17.762, the Ajka region keeps the west side) and no backdrop hills where the Bakony region has its own terrain; otherwise as v85. Not installed (only linked into the ajka_bakony_test folder). Note: this build's own trackcfg.py, landuse.py and fences.py were edited again before it could be committed; their changes arrive in later commits.
 - **v85** (2026-12-06 22:55): Terrain from the Lechner Knowledge Center LiDAR bare-earth DTM 25 m (Veszprem county, CC BY 4.0, credited in ui_track.json and the README), Terrarium as fallback; radar canopy correction off. Not yet checked in game.
 - **v84** (2026-12-04 09:28): Every carriageway 1.45x wider (width_scale); open-world power lines (400 poles) and no trees under power-line routes; narrow unmarked forest roads; no delineators or chevrons on gravel touge roads.

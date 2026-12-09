@@ -106,6 +106,10 @@ def plot_fences(B, houses, all_polys=()):
         streets.append((loop[idx], float(np.median([B.hw_at(i) for i in idx[::10]])), False))
     if not streets:
         return 0
+    # zero-length pieces (a street of one node, a loop piece of repeated points) cannot be framed
+    streets = [st for st in streets if len(_resample(st[0], 2.0)[0]) >= 3]
+    if not streets:
+        return 0
     from mathutils import kdtree
     pts, own = [], []
     res = []

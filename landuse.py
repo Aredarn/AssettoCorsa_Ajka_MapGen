@@ -98,6 +98,12 @@ def fetch(lon0, lat0, lon1, lat1, log=print):
         except Exception as e:  # noqa
             err = e
     if data is None:
+        if os.path.exists(CACHE):
+            # Overpass down (2026-12): the cut from the OSM API area dump (osm_api) is a little smaller than the
+            # terrain box - use it; the far terrain edge outside it is grass / forest by the fallback
+            c = json.load(open(CACHE, encoding="utf-8"))
+            log("landuse: Overpass failed (%s), using the cached %s (bbox %s)" % (err, os.path.basename(CACHE), c["bbox"]))
+            return c["data"]
         raise RuntimeError("Overpass failed: %s" % err)
     os.makedirs(os.path.dirname(CACHE), exist_ok=True)
     json.dump({"bbox": [lon0, lat0, lon1, lat1], "data": data}, open(CACHE, "w", encoding="utf-8"))
