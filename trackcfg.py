@@ -34,6 +34,43 @@ TRACKS = {
         town_centres=[(47.2626, 17.8730)],                       # Zirc, Rakoczi ter (lat, lon)
         extra_osm=["zirc_osm.json", "csesznek_osm.json"],
     ),
+    # merged map, Bakony region (2026-12-08, the driver: "Ajka + Bakony + the whole county, the Bakony woods done
+    # like Ajka"): the Bakony loop (same route / places as "bakony", cache copied from cache/) at Ajka quality -
+    # LiDAR DTM, open villages, country-road woods - plus the Harskut connector (road 8 Herend - Marko, 83111 Marko -
+    # Harskut - Penzesgyor). Built round Ajka's origin, so its kn5 sits beside ajka_devecser's at POSITION=0.
+    "bakony2": dict(
+        out_name="bakony_region", title="Bakony (merged map region)",
+        desc="Bakonykoppany - Bakonybel - Zirc - Csesznek, and the Harskut road from Herend.",
+        city="Bakonybel", geotags=["47.26", "17.73"],
+        places=["Bakonykoppány", "Bakonybél", "Zirc", "Csesznek"],
+        via=[],
+        via_before={"Bakonybél": [(47.25763, 17.72157), (47.25286, 17.72616)],
+                    "Csesznek": [(47.334952, 17.885441), (47.341537, 17.878307)]},
+        via_after={"Bakonybél": [(47.2530478, 17.7316193), (47.2556125, 17.7313111), (47.2565214, 17.7324615),
+                                 (47.2560066, 17.7359216)],
+                   "Csesznek": [(47.351762, 17.869571), (47.353477, 17.873359), (47.356551, 17.87104),
+                                (47.361489, 17.873664), (47.365362, 17.874804)]},
+        road_ref_w={"82": 7.0, "832": 6.6, "8301": 6.0, "83123": 5.6, "82113": 5.0, "8219": 6.0, "83111": 5.6, "83134": 5.5, "83103": 5.5},
+        town_centres=[(47.2626, 17.8730)],                       # Zirc, Rakoczi ter (lat, lon)
+        extra_osm=["zirc_osm.json", "csesznek_osm.json"],
+        world_origin=(689700.0, 5220500.0),                      # = Ajka's (route-centred) origin, UTM 33N
+        world_base=145,                                          # = Ajka v85's elevation base (m taken off Z)
+        # where it meets Ajka (Herend, built by both): only east of lon 17.762 between these latitudes
+        seam=dict(lon=17.762, lat_from=47.10, lat_to=47.16, keep="east"),
+        dem_lidar=("../cache_ajka/lechner/Veszprem_DTM_25m_opendata_V1.tif", 23700),
+        canopy_correction=False,
+        width_scale=1.45,
+        profile_lambda=500.0, profile_pre_sigma=20.0, street_lambda=400.0,
+        # open world: the villages on the loop whole, the Harskut connector; terrain 500 m from the loop (the county
+        # tier fills in beyond it; Ajka has 1000 m - the Bakony loop is 81 km, three times Ajka's, so RAM / size)
+        open_streets=True, terrain_radius=500.0,
+        open_areas=["bakony_villages.json", "harskut_corridor.json"],
+        kerb_towns=dict(files=[], circles=[(17.8730, 47.2626, 1200.0)]),         # Zirc
+        country_corridors=dict(files=["harskut_corridor.json"], towns=[], circles=[]),
+        wood_corridors=dict(files=["harskut_corridor.json"], band=200.0, rural_streets=True),
+        mly_altitude=True, snap_roundabouts=True,
+        water=True, town_extras=True,
+    ),
     # Ajka centre -> Kolontar -> Devecser centre on road 7339, back to Ajka on main road 8 and road 7308
     "ajka": dict(
         out_name="ajka_devecser", title="Ajka - Kolontar - Devecser",
@@ -50,7 +87,7 @@ TRACKS = {
         waypoint_fix={"Ajka": (47.104707, 17.558652), "Devecser": (47.104633, 17.436962)},
         # Street View: 7339 ~6.4 m with centre dashes only outside the towns; road 8 two 3.75 m lanes with solid edge
         # lines; 7308 (Ajka, Fo ut) ~7 m; 7324 (Devecser) ~6.5 m
-        road_width=7.5, road_ref_w={"7339": 6.4, "8": 7.5, "7308": 7.0, "7324": 6.5}, plain_refs=("7339",),
+        road_width=7.5, road_ref_w={"7339": 6.4, "8": 7.5, "7308": 7.0, "7324": 6.5, "77": 7.0, "7309": 6.0, "83": 6.5, "83114": 5.5}, plain_refs=("7339",),
         town_centres=[(47.1056579, 17.5587276), (47.104052, 17.4364185)],     # Ajka, Devecser
         extra_osm=["town_osm.json"],
         # scrub hedges beside 7339 (Street View survey every 250-500 m, 2022-23): (km from, km to, side, density)
@@ -73,6 +110,9 @@ TRACKS = {
         # no tree tops in it, so the radar canopy correction is off (it was the 7339 km 8.7-9.9 wood: +10 m in
         # Terrarium, flat in Street View and in the DTM)
         dem_lidar=("lechner/Veszprem_DTM_25m_opendata_V1.tif", 23700),
+        world_base=145,            # merged map: the elevation base every region takes off Z (v85's own was 145)
+        # merged map: Herend is built by Ajka and the Bakony region both; Ajka keeps what lies west of lon 17.762
+        seam=dict(lon=17.762, lat_from=47.10, lat_to=47.16, keep="west"),
         canopy_correction=False,
         canopy_fix_km=[(8.7, 9.9)],     # (only used with canopy_correction, i.e. on the radar DEM)
         bare_spread_m=10.0,        # the white outer face of the red-mud reservoir dams (Street View, km 5.2)
@@ -98,7 +138,9 @@ TRACKS = {
                                ways=(310635016,)),      # 7308 Csingervolgy - Urkut: 5.9 km of forest, no houses
         wood_corridors=dict(files=["east_corridor.json", "sw_corridor.json"], band=200.0, rural_streets=True),
         # v78 (the driver): Ajka - Halimba - Szoc - Nyirad (7315), Nyirad - Pusztamiske - Devecser (7317), the villages
-        # whole (sw_corridor.json); Nyirad is the south-west corner: the roads leaving it further end at a closed
+        # whole (sw_corridor.json); v88 (the driver): the south ring Ajka - Padragkut - Ocs - Pula (7309), Pula - Nagyvazsony
+        # (77), back to Urkut on 7308, and round Kislod / Varoslod 83 to Farkasgyepu, 83114 to Csehbanya
+        # (south_ring_corridor.json); Nyirad is the south-west corner: the roads leaving it further end at a closed
         # barrier (lat, lon, radius of the village area)
         closures=[(47.00387, 17.45055, 720.0)],
         # street heights from Mapillary photo GPS altitudes (cache_ajka/mly_alt.json, mly_alt.py): Csikolegelo's
@@ -185,6 +227,8 @@ TRACKS = {
                      dict(bridge=318043062, auto=True, **{"raise": True}, clearance=7.0, reach=170.0)],
         # the hills on the horizon (Somlo to the west, the Kab-hegy to the south-east): a coarse backdrop this far out
         backdrop_km=26.0,
+        # merged map: no backdrop hills where the Bakony region has its own terrain (route + villages + Harskut road)
+        backdrop_cut=[dict(cache="../cache_bakony2", areas=["bakony_villages.json", "harskut_corridor.json"], radius=500.0)],
         # fuel stations' forecourts kept clear of trees (MOL by the Tesco, Shell, MPetrol) - (lat, lon, radius m)
         clear_spots=[(47.112167, 17.555417, 38.0), (47.1135113, 17.5496404, 30.0), (47.1185271, 17.5460779, 32.0),
                      (47.092, 17.5333333, 7.0)],          # the Tosok radio tower's compound

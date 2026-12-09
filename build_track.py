@@ -461,6 +461,72 @@ def clip_to_seam(records, seam, to_m, ox, oy, log=print):
     return out
 
 
+FP_CELL = 10.0     # m: grid of the terrain footprint
+
+
+def save_footprint(path, P, log=print):
+    """the cells (FP_CELL m) this region's terrain covers: its vertices binned, holes of up to 3 cells closed"""
+    x0, y0 = np.floor(P.min(0) / FP_CELL) * FP_CELL - 5 * FP_CELL
+    ij = ((P - (x0, y0)) // FP_CELL).astype(np.int64)
+    W, H = int(ij[:, 0].max()) + 6, int(ij[:, 1].max()) + 6
+    m = np.zeros((H, W), bool)
+    m[ij[:, 1], ij[:, 0]] = True
+
+    def grow(m, k, val):
+        for _ in range(k):
+            p = np.pad(m, 1, constant_values=not val)
+            if val:
+                m = p[1:-1, 1:-1] | p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]
+            else:
+                m = p[1:-1, 1:-1] & p[:-2, 1:-1] & p[2:, 1:-1] & p[1:-1, :-2] & p[1:-1, 2:]
+        return m
+    m = grow(grow(m, 3, True), 3, False)            # closing: the far terrain's 25 m grid leaves empty cells
+    np.savez_compressed(path, mask=m, x0=x0, y0=y0, cell=FP_CELL)
+    log("footprint: %d cells of %.0f m (%.1f km2) -> %s" % (int(m.sum()), FP_CELL, m.sum() * FP_CELL ** 2 / 1e6, path))
+
+
+def clip_to_footprint(records, path, inset, log=print):
+    """merged map: drop this region's faces (by centroid) that lie on another region's terrain (its saved footprint,
+    shrunk by `inset` cells so the two overlap a little rather than leave a gap). Same world origin, same frame."""
+    if not os.path.exists(path):
+        log("footprint %s missing: nothing deferred" % path)
+        return records
+    z = np.load(path)
+    m, x0, y0, c = z["mask"], float(z["x0"]), float(z["y0"]), float(z["cell"])
+    for _ in range(inset):
+        p = np.pad(m, 1, constant_values=False)
+        m = p[1:-1, 1:-1] & p[:-2, 1:-1] & p[2:, 1:-1] & p[1:-1, :-2] & p[1:-1, 2:]
+    H, W = m.shape
+    out, n_cut, n_drop = [], 0, 0
+    for r in records:
+        V, F = r["V"], r["F"]
+        if len(F) == 0:
+            out.append(r)
+            continue
+        C = V[F].mean(axis=1)
+        i = ((C[:, 0] - x0) // c).astype(np.int64)
+        j = ((C[:, 1] - y0) // c).astype(np.int64)
+        ok = (i >= 0) & (i < W) & (j >= 0) & (j < H)
+        other = np.zeros(len(F), bool)
+        other[ok] = m[j[ok], i[ok]]
+        if not other.any():
+            out.append(r)
+            continue
+        if other.all():
+            n_drop += 1
+            continue
+        keep = ~other
+        F2 = F[keep]
+        used, inv = np.unique(F2, return_inverse=True)
+        r2 = dict(r, V=V[used], F=inv.reshape(F2.shape), UV=r["UV"][used])
+        if r.get("face_mat") is not None:
+            r2["face_mat"] = np.asarray(r["face_mat"])[keep]
+        out.append(r2)
+        n_cut += 1
+    log("deferred to %s: %d meshes cut, %d dropped" % (os.path.basename(os.path.dirname(path)), n_cut, n_drop))
+    return out
+
+
 def real_dem_provider(lon0, lat0, lon1, lat1):
     terr = TerrariumDem(lon0, lat0, lon1, lat1, DEM_ZOOM, os.path.join(CACHE_DIR, "dem"))
     li = TC.T.get("dem_lidar")
@@ -3203,6 +3269,13 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
     log("terrain: %d collision chunk(s) (%d triangles within %.0f m of the road), %d visual-only chunk(s)" %
         (nt, near_tris, PHYSICS_DIST, n_far))
 
+    # merged map: where this region's terrain lies (trackcfg "footprint_out"), for the regions that defer to it
+    if TC.T.get("footprint_out"):
+        try:
+            save_footprint(os.path.join(CACHE_DIR, "terrain_footprint.npz"), Vt[:, :2], log=log)
+        except Exception as e:  # noqa
+            log("footprint skipped:", e)
+
     # ---- the hills on the horizon (trackcfg "backdrop_km": Somló, the Kab-hegy, the Bakony ridges): a coarse ground
     #      mesh out to that radius, drawn only, cut away under the built terrain and sunk below its edge
     if TC.T.get("backdrop_km"):
@@ -4323,6 +4396,9 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             kn5_name = (OUT_NAME + "_scenery") if layout_dummies else OUT_NAME
             if layout_dummies and os.path.exists(os.path.join(ac_dir, OUT_NAME + ".kn5")):
                 os.remove(os.path.join(ac_dir, OUT_NAME + ".kn5"))         # our own previous output, not shipped
+            for df_ in TC.T.get("defer_to") or ():
+                kn5_records[:] = clip_to_footprint(kn5_records, os.path.join(CACHE_DIR, df_["footprint"]),
+                                                   int(df_.get("inset_cells", 1)), log=log)
             if TC.T.get("seam"):
                 kn5_records[:] = clip_to_seam(kn5_records, TC.T["seam"], to_m, ox, oy, log=log)
             ac_package.write_kn5_file(os.path.join(ac_dir, kn5_name + ".kn5"), "FBX: %s.fbx" % OUT_NAME, kn5_records,
