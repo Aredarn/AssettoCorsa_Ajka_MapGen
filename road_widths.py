@@ -22,7 +22,10 @@ GAP = 0.8            # m of other colour (markings, a manhole, a crack) bridged
 SEARCH = 5.0         # m either side of the mapped line to find the asphalt
 # --areas (v82): the country areas of the open world - every way within AREA_BAND of the east_corridor / sw_corridor
 # lines or inside their village circles, the service roads too (streets.py builds them), and road 8 east of Rendek
-AREA_FILES = ("east_corridor.json", "sw_corridor.json")
+os.environ.setdefault("TRACK", "ajka")          # the map (trackcfg); before v86 always Ajka
+import trackcfg as _TC  # noqa: E402
+AREA_FILES = tuple((_TC.T.get("country_corridors") or {}).get("files") or ()) + tuple(
+    f for f in (_TC.T.get("open_areas") or ()) if _TC.NAME != "ajka" and f.endswith(".json"))
 AREA_EXTRA = ("service", "trunk_link", "motorway_link")
 SERVICE_NO = ("driveway", "emergency_access")        # (as streets.py: not built)
 MARKED = ("trunk", "primary", "secondary", "tertiary", "trunk_link", "primary_link", "secondary_link", "tertiary_link")
@@ -310,14 +313,16 @@ def measure(ways_xy, A, log=print, v2=False, expect=None):
 
 if __name__ == "__main__":
     from pyproj import Transformer
-    CACHE = os.path.join(HERE, "cache_ajka")
+    CACHE = _TC.CACHE
     ll = np.array(json.load(open(os.path.join(CACHE, "route.json"))))[:, :2]
     to_m = Transformer.from_crs(4326, 32633, always_xy=True)
     to_g = Transformer.from_crs(32633, 4326, always_xy=True)
     X, Y = to_m.transform(ll[:, 0], ll[:, 1])
     ox, oy = round(float((np.min(X) + np.max(X)) / 2), -2), round(float((np.min(Y) + np.max(Y)) / 2), -2)
     els = {}
-    for fn in ("loop_osm.json", "osm_area.json", "town_osm.json"):
+    for fn in ["loop_osm.json", "osm_area.json", "town_osm.json"] + list(_TC.T.get("extra_osm") or ()):
+        if not os.path.exists(os.path.join(CACHE, fn)):
+            continue
         for e in json.load(open(os.path.join(CACHE, fn), encoding="utf-8"))["elements"]:
             els[(e["type"], e["id"])] = e
     args = [a for a in sys.argv[1:] if not a.startswith("--")]

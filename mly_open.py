@@ -88,12 +88,17 @@ def select_ways():
     ways = osm_ways()
     loop = xy(np.array(json.load(open(os.path.join(CACHE, "route.json"))))[:, :2])
     corr = []
-    for fn in ("east_corridor.json", "sw_corridor.json"):
+    for fn in (trackcfg.T.get("country_corridors") or {}).get("files") or ():
         for ln in json.load(open(os.path.join(CACHE, fn)))["lines"]:
             if len(ln) >= 2:
                 corr.append(xy(ln))
-    b = json.load(open(os.path.join(CACHE, "ajka_boundary.json"), encoding="utf-8"))["geojson"]["coordinates"][0]
-    bpoly = xy(b)
+    is_ajka = trackcfg.NAME == "ajka"
+    bpoly = xy(json.load(open(os.path.join(CACHE, "ajka_boundary.json"), encoding="utf-8"))["geojson"]["coordinates"][0])         if is_ajka else None
+    # other maps: the open villages (round areas of the open_areas files) count like Ajka's boundary
+    circ = []
+    for fn in ([] if is_ajka else trackcfg.T.get("open_areas") or ()):
+        for lo_, la_, r_ in json.load(open(os.path.join(CACHE, fn), encoding="utf-8")).get("circles") or ():
+            circ.append((xy(np.array([[lo_, la_]]))[0], r_))
     # road 8 Rendek - Kislod: from Ajkarendek's west end to the Kislod junction (73121)
     sel = []
     for w in ways:
@@ -118,10 +123,12 @@ def select_ways():
                 dc = np.minimum(dc, poly_dist(S, c))
         if (dc < 6).mean() > 0.6:
             why = "corridor"
-        elif ref == "8" and 17.545 < S[:, 0].mean() / MLON + 17.55 < 17.6115:
+        elif is_ajka and ref == "8" and 17.545 < S[:, 0].mean() / MLON + 17.55 < 17.6115:
             why = "road8"
-        elif ref in AJKA_REFS and point_in_poly(S[:, 0], S[:, 1], bpoly).mean() > 0.5:
+        elif is_ajka and ref in AJKA_REFS and point_in_poly(S[:, 0], S[:, 1], bpoly).mean() > 0.5:
             why = "ajka"
+        elif not is_ajka and ref and any(np.hypot(*(S - c_).T).min() < r_ for c_, r_ in circ):
+            why = "village"
         if why:
             sel.append(dict(id=w["id"], ref=ref, name=w["tags"].get("name", ""), hw=w["tags"]["highway"],
                             why=why, len=round(float(L)), geom=g.tolist()))

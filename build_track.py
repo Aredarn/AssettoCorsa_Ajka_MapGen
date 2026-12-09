@@ -424,6 +424,43 @@ class LidarDtm:
             float(w * z + (1 - w) * out) if w > 0 else float(out))
 
 
+def clip_to_seam(records, seam, to_m, ox, oy, log=print):
+    """merged map: where two regions meet (trackcfg "seam": lon, lat_from, lat_to, keep "west" / "east") each keeps
+    only its own side of the north-south line x = X(lon, mid lat) inside the lat band, by face centroid; both
+    regions compute X from the same numbers round the same world origin, so their pieces meet on one line.
+    Outside the band nothing is cut (the Bakony loop runs west of Herend's meridian further north)."""
+    lon, la0, la1 = float(seam["lon"]), float(seam["lat_from"]), float(seam["lat_to"])
+    X0 = float(to_m.transform(lon, (la0 + la1) / 2)[0]) - ox
+    Y0, Y1 = float(to_m.transform(lon, la0)[1]) - oy, float(to_m.transform(lon, la1)[1]) - oy
+    west = seam.get("keep", "west") == "west"
+    out, n_cut, n_drop = [], 0, 0
+    for r in records:
+        V, F = r["V"], r["F"]
+        if len(F) == 0:
+            out.append(r)
+            continue
+        C = V[F].mean(axis=1)
+        band = (C[:, 1] >= Y0) & (C[:, 1] <= Y1)
+        other = band & ((C[:, 0] > X0) if west else (C[:, 0] < X0))
+        if not other.any():
+            out.append(r)
+            continue
+        if other.all():
+            n_drop += 1
+            continue
+        keep = ~other
+        F2 = F[keep]
+        used, inv = np.unique(F2, return_inverse=True)
+        r2 = dict(r, V=V[used], F=inv.reshape(F2.shape), UV=r["UV"][used])
+        if r.get("face_mat") is not None:
+            r2["face_mat"] = np.asarray(r["face_mat"])[keep]
+        out.append(r2)
+        n_cut += 1
+    log("seam at lon %.4f (x %.1f, y %.0f..%.0f), keeping the %s side: %d meshes cut, %d dropped" % (
+        lon, X0, Y0, Y1, "west" if west else "east", n_cut, n_drop))
+    return out
+
+
 def real_dem_provider(lon0, lat0, lon1, lat1):
     terr = TerrariumDem(lon0, lat0, lon1, lat1, DEM_ZOOM, os.path.join(CACHE_DIR, "dem"))
     li = TC.T.get("dem_lidar")
@@ -1295,6 +1332,11 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
     X, Y = np.asarray(X), np.asarray(Y)
     ox = round(float((X.min() + X.max()) / 2), -2)
     oy = round(float((Y.min() + Y.max()) / 2), -2)
+    if TC.T.get("world_origin"):
+        # merged map (Ajka + Bakony + county): every region is built round the same origin, so their kn5 files sit
+        # together in one track folder at POSITION=0 (Ajka's own origin, so its touge / place coordinates stay valid)
+        ox, oy = (float(v) for v in TC.T["world_origin"])
+        log("world origin (shared by the regions): %.0f, %.0f" % (ox, oy))
     if TC.T.get("known_places"):
         try:
             import places as _PL
@@ -2857,6 +2899,9 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
          100 * (tcls >= 4).mean()))
 
     base = math.floor(min(float(vz[np.unique(tri)].min()), float(zr.min())))
+    if TC.T.get("world_base") is not None:
+        # merged map: every region drops the same height from Z (Ajka v85 / Bakony v29: 145 m), so they meet
+        base = int(TC.T["world_base"])
     log("elevation base removed from Z: %d m" % base)
 
     # ---- 6. Blender scene
@@ -3180,6 +3225,39 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 kd_bd.insert((float(a_), float(b_), 0.0), k_)
             kd_bd.balance()
             _, dmain_ = nearest_many(kd_bd, Pb_)
+            # merged map: the other regions' built terrain counts as built here too (trackcfg "backdrop_cut":
+            # their cache, terrain radius round the route / corridor lines, their round village areas)
+            for bc_ in TC.T.get("backdrop_cut") or ():
+                try:
+                    cd_ = os.path.join(CACHE_DIR, bc_["cache"])
+                    pts_, rad_ = [], []
+                    lines_bc = [np.asarray(load_json(os.path.join(cd_, "route.json")), float)[:, :2]]
+                    circ_bc = []
+                    for fn_ in bc_.get("areas") or ():
+                        d_ = load_json(os.path.join(cd_, fn_)) or {}
+                        lines_bc += [np.asarray(l_, float) for l_ in d_.get("lines") or () if len(l_) >= 2]
+                        circ_bc += [tuple(c_) for c_ in d_.get("circles") or ()]
+                    for l_ in lines_bc:
+                        a_, b_ = to_m.transform(l_[:, 0], l_[:, 1])
+                        P_ = np.c_[np.asarray(a_) - ox, np.asarray(b_) - oy]
+                        sg_ = np.r_[0, np.cumsum(np.hypot(*np.diff(P_, axis=0).T))]
+                        ss_ = np.arange(0, sg_[-1] + 1e-6, 40.0)
+                        pts_.append(np.c_[np.interp(ss_, sg_, P_[:, 0]), np.interp(ss_, sg_, P_[:, 1])])
+                        rad_.append(np.full(len(ss_), float(bc_.get("radius", 500.0))))
+                    for lo_, la_, r_ in circ_bc:
+                        a_, b_ = to_m.transform(lo_, la_)
+                        pts_.append(np.array([[a_ - ox, b_ - oy]]))
+                        rad_.append(np.array([float(r_) + 250.0]))
+                    pts_, rad_ = np.vstack(pts_), np.concatenate(rad_)
+                    kd_bc = kdtree.KDTree(len(pts_))
+                    for k_, (a_, b_) in enumerate(pts_):
+                        kd_bc.insert((float(a_), float(b_), 0.0), k_)
+                    kd_bc.balance()
+                    ib_c, db_c = nearest_many(kd_bc, Pb_)
+                    dmain_ = np.minimum(dmain_, np.maximum(db_c - rad_[np.asarray(ib_c, int)], 0.0))
+                    log("backdrop: cut round region %s (%d points)" % (bc_["cache"], len(pts_)))
+                except Exception as e:  # noqa
+                    log("backdrop cut %s skipped: %s" % (bc_.get("cache"), e))
             Zb_ = Zb_ - 10.0 * np.clip(1.0 - (dmain_ - 120.0) / 500.0, 0.0, 1.0)     # under the built terrain's edge
             inside_ = dmain_ < 120.0
             outr_ = np.hypot(Pb_[:, 0] - cx_bd, Pb_[:, 1] - cy_bd) > R_bd
@@ -4245,6 +4323,8 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             kn5_name = (OUT_NAME + "_scenery") if layout_dummies else OUT_NAME
             if layout_dummies and os.path.exists(os.path.join(ac_dir, OUT_NAME + ".kn5")):
                 os.remove(os.path.join(ac_dir, OUT_NAME + ".kn5"))         # our own previous output, not shipped
+            if TC.T.get("seam"):
+                kn5_records[:] = clip_to_seam(kn5_records, TC.T["seam"], to_m, ox, oy, log=log)
             ac_package.write_kn5_file(os.path.join(ac_dir, kn5_name + ".kn5"), "FBX: %s.fbx" % OUT_NAME, kn5_records,
                                       kn5_dummies, TEX_DIR, os.path.join(CACHE_DIR, "dds"), sprite_names, log=log,
                                       extra_mats=dict(det_kn5_mats, **lu_kn5_mats))

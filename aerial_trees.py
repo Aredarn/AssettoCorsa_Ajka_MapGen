@@ -43,7 +43,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import aerial  # noqa: E402
 
-CACHE = os.path.join(HERE, "cache_ajka")
+os.environ.setdefault("TRACK", "ajka")          # the map (trackcfg); before v86 always Ajka
+import trackcfg as TC  # noqa: E402
+CACHE = TC.CACHE
 OUT = os.path.join(CACHE, "roadside_trees.json")
 Z = aerial.Z
 T = aerial.TILE
@@ -100,7 +102,7 @@ def corridor_lines():
     out = []
     r = json.load(open(os.path.join(CACHE, "route.json"), encoding="utf-8"))
     out.append(("loop", np.asarray(r, float)))
-    for f in ("east_corridor.json", "sw_corridor.json"):
+    for f in (TC.T.get("country_corridors") or {}).get("files") or ():
         d = json.load(open(os.path.join(CACHE, f), encoding="utf-8"))
         for i, l in enumerate(d["lines"]):
             if len(l) >= 2:
@@ -111,6 +113,8 @@ def corridor_lines():
         if e["type"] != "way" or "highway" not in t or "geometry" not in e:
             continue
         g = np.array([[p["lon"], p["lat"]] for p in e["geometry"]], float)
+        if TC.NAME != "ajka":
+            continue
         if t.get("ref") == "7309":
             out.append(("7309:%d" % e["id"], g))
         elif t.get("ref") == "8" and t["highway"] in ("primary", "trunk") and 17.44 <= g[:, 0].mean() <= 17.78:
