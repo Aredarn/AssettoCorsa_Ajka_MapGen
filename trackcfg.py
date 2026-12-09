@@ -71,6 +71,35 @@ TRACKS = {
         mly_altitude=True, snap_roundabouts=True,
         water=True, town_extras=True,
     ),
+    # merged map, Ajka extension region (v88, the driver 2026-12-09: "Ocs, Pula, Nagyvazsony and Urkut in, a round
+    # whole map" + "more roads round Varoslod, Kislod"; split from Ajka so no Blender run passes ~11 GB): the ring
+    # Padragkut - 7309 - Ocs - Pula - 77 - Nagyvazsony - 7308 - Urkut (back to Padragkut through Ajka, which the
+    # footprint clip drops again), and 83 to Farkasgyepu / 83114 to Csehbanya / 73121 round Kislod and Varoslod.
+    # Same origin / base as Ajka; whatever lies on Ajka's built terrain (cache_ajka/terrain_footprint.npz) is
+    # dropped, so Ajka must be built first.
+    "ajka_ext": dict(
+        out_name="ajka_ext", title="Ocs - Pula - Nagyvazsony (merged map region)",
+        desc="The south ring: Padragkut - Ocs - Pula - Nagyvazsony - Urkut, and the roads north of Kislod and Varoslod.",
+        city="Nagyvazsony", geotags=["47.00", "17.65"],
+        places=["Padragkút", "Öcs", "Pula", "Nagyvázsony", "Úrkút"],
+        via=[], via_before={}, via_after={"Nagyvázsony": [(46.9963151, 17.7319289)]},      # the 77 / 7308 junction
+        starts=[("Öcs", 47.0023727, 17.6135954), ("Pula", 46.9972518, 17.6482951),
+                ("Nagyvázsony", 46.9890714, 17.7005873)],
+        road_width=7.0, road_ref_w={"77": 7.0, "7309": 6.0, "7308": 6.5, "83": 6.5, "83114": 5.5, "73121": 5.6},
+        town_centres=[], extra_osm=[],
+        world_origin=(689700.0, 5220500.0), world_base=145,
+        defer_to=[dict(footprint="../cache_ajka/terrain_footprint.npz", inset_cells=1)],
+        dem_lidar=("../cache_ajka/lechner/Veszprem_DTM_25m_opendata_V1.tif", 23700),
+        canopy_correction=False, width_scale=1.45, shoulder=False,
+        profile_lambda=500.0, profile_pre_sigma=20.0, street_lambda=400.0,
+        open_streets=True, terrain_radius=400.0,
+        open_areas=["south_ring_corridor.json"],
+        kerb_towns=dict(files=[], circles=[(17.6985, 46.9835, 900.0)]),         # Nagyvazsony
+        country_corridors=dict(files=["south_ring_corridor.json"], towns=[], circles=[]),
+        wood_corridors=dict(files=["south_ring_corridor.json"], band=200.0, rural_streets=True),
+        mly_altitude=True, snap_roundabouts=True,
+        water=True, town_extras=True,
+    ),
     # Ajka centre -> Kolontar -> Devecser centre on road 7339, back to Ajka on main road 8 and road 7308
     "ajka": dict(
         out_name="ajka_devecser", title="Ajka - Kolontar - Devecser",
@@ -140,7 +169,7 @@ TRACKS = {
         # v78 (the driver): Ajka - Halimba - Szoc - Nyirad (7315), Nyirad - Pusztamiske - Devecser (7317), the villages
         # whole (sw_corridor.json); v88 (the driver): the south ring Ajka - Padragkut - Ocs - Pula (7309), Pula - Nagyvazsony
         # (77), back to Urkut on 7308, and round Kislod / Varoslod 83 to Farkasgyepu, 83114 to Csehbanya
-        # (south_ring_corridor.json); Nyirad is the south-west corner: the roads leaving it further end at a closed
+        # (south_ring_corridor.json - built as its own region "ajka_ext", v88); Nyirad is the south-west corner: the roads leaving it further end at a closed
         # barrier (lat, lon, radius of the village area)
         closures=[(47.00387, 17.45055, 720.0)],
         # street heights from Mapillary photo GPS altitudes (cache_ajka/mly_alt.json, mly_alt.py): Csikolegelo's
@@ -228,7 +257,11 @@ TRACKS = {
         # the hills on the horizon (Somlo to the west, the Kab-hegy to the south-east): a coarse backdrop this far out
         backdrop_km=26.0,
         # merged map: no backdrop hills where the Bakony region has its own terrain (route + villages + Harskut road)
-        backdrop_cut=[dict(cache="../cache_bakony2", areas=["bakony_villages.json", "harskut_corridor.json"], radius=500.0)],
+        backdrop_cut=[dict(cache="../cache_bakony2", areas=["bakony_villages.json", "harskut_corridor.json"], radius=500.0),
+                      dict(cache="../cache_ajka_ext", areas=["south_ring_corridor.json"], radius=400.0)],
+        # merged map v88: the cells this terrain covers (cache_ajka/terrain_footprint.npz) - the ajka_ext region
+        # drops what it built on them, so Ajka keeps Ajka, Padragkut, Urkut, Kislod and Varoslod as they were
+        footprint_out=True,
         # fuel stations' forecourts kept clear of trees (MOL by the Tesco, Shell, MPetrol) - (lat, lon, radius m)
         clear_spots=[(47.112167, 17.555417, 38.0), (47.1135113, 17.5496404, 30.0), (47.1185271, 17.5460779, 32.0),
                      (47.092, 17.5333333, 7.0)],          # the Tosok radio tower's compound

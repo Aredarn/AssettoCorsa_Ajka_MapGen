@@ -120,16 +120,12 @@ def merged_maps(out, lays, max_px=3000):
         px, py = cx * k + 12, cy * k + 12
         d.ellipse((px - 8, py - 8, px + 8, py + 8), fill=(255, 64, 40, 255), outline=(255, 255, 255, 255), width=2)
         ol2.save(os.path.join(ud, "outline.png"))
-        # preview: 1920x1080, the map 30 km wide round the start on a dark green ground
-        span = 30000.0 / S                       # canvas px across the preview
-        hh = span * 1080 / 1920
-        crop = cv.crop((int(cx - span / 2), int(cy - hh / 2), int(cx + span / 2), int(cy + hh / 2))).resize((1920, 1080), Image.LANCZOS)
-        pv = Image.new("RGBA", (1920, 1080), (28, 44, 30, 255))
-        pv.alpha_composite(crop)
-        d = ImageDraw.Draw(pv)
-        d.ellipse((960 - 22, 540 - 22, 960 + 22, 540 + 22), outline=(255, 64, 40, 255), width=6)
-        d.ellipse((960 - 9, 540 - 9, 960 + 9, 540 + 9), fill=(255, 64, 40, 255))
-        pv.convert("RGB").save(os.path.join(ud, "preview.png"))
+        # preview: a plain dark green ground. Content Manager draws outline.png ON TOP of preview.png, so a map in
+        # the preview showed two road maps at different scales over each other (user, 2026-12-09)
+        pv_path = os.path.join(ud, "preview.png")
+        if os.path.exists(pv_path):
+            os.remove(pv_path)                  # may be a hard link: never write through it
+        Image.new("RGB", (1920, 1080), (28, 44, 30)).save(pv_path)
     print("maps: one %dx%d map over %d region(s), %.1f m/px, outline + preview per layout" % (W, H, len(base), S))
 
 
