@@ -1931,6 +1931,12 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             log("town centre (kerbs, lamps, no gravel shoulder): %.1f km of road" % (town.sum() * step / 1000))
             if RAILWAY:
                 rw_data = load_json(os.path.join(CACHE_DIR, "railway_osm.json"))
+                # (the lines of the whole open-world area: what its bridges cross)
+                have_rw_ = {(e_["type"], e_["id"]) for e_ in (rw_data or {}).get("elements", [])}
+                add_rw_ = [e_ for e_ in (load_json(os.path.join(CACHE_DIR, "osm_area.json")) or {}).get("elements", [])
+                           if (e_.get("tags") or {}).get("railway") and (e_["type"], e_["id"]) not in have_rw_]
+                if add_rw_:
+                    rw_data = dict(rw_data or {}, elements=list((rw_data or {}).get("elements", [])) + add_rw_)
                 if rw_data:
                     import railway as _RW
                     det_prep["railway"] = _RW.prepare(rw_data, to_local, lambda P_: nearest_many(kd, P_),
@@ -2275,7 +2281,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                                                         for rb_ in S_st["rbs"])] + _RB.planes(S_st)
             _ST.solve_heights(S_st, zfun_st, lambda P_: nearest_many(kd, np.asarray(P_, float)), hw,
                               lam=float(TC.T.get("street_lambda", 400.0)), log=log, planes=planes_, obs=obs_, w_obs=5.0)
-        if S_st.get("net") is not None and S_st.get("lots"):
+        if S_st.get("net") is not None and (S_st.get("lots") or S_st.get("decks")):
             # car parks: one smooth sheet each, the aisles on them pinned to it, the streets around solved again
             import roadnet as _NET
             pins_ = _NET.fit_lots(S_st, dict(x=x, y=y, hw=hwv), zr, zfun_st, log=log)
@@ -2291,6 +2297,14 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 tp0_, tp1_ = _ST.underpass_pins(S_st, tp0_, tp1_, log=log)
             except Exception as e:  # noqa
                 log("underpasses skipped:", e)
+            try:
+                import bridges_auto as _BA
+                tp0_, tp1_ = _BA.pins(S_st, tp0_ | pins_[0], np.where(tp0_, tp1_, pins_[1]), rail=det_prep.get("railway"),
+                                      near_loop=lambda P_: nearest_many(kd, np.asarray(P_, float)), hw=hw, log=log)
+            except Exception as e:  # noqa
+                import traceback
+                log("bridges failed:", e)
+                traceback.print_exc()
             pins_ = (pins_[0] | tp0_, np.where(tp0_, tp1_, pins_[1]))
             if pins_[0].any():
                 _ST.solve_heights(S_st, zfun_st, lambda P_: nearest_many(kd, np.asarray(P_, float)), hw,
@@ -2657,6 +2671,9 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             log("water skipped:", e)
             traceback.print_exc()
             WAT = None
+    if S_st and S_st.get("decks"):
+        import bridges_auto as _BA
+        pts, zp = _BA.clamp_terrain(S_st, pts, zp, log=log)
     for att_ in range(4):
         allp = np.vstack([bnd, pts])
         allz = np.r_[zb, zp]
@@ -3955,6 +3972,10 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             extra_trees = list(extra_trees) + wpl_
             log("water: %d reeds, bushes and alders along the shores" % len(wpl_))
         px, py, pb = cx_[keep_t], cy_[keep_t], cb_[keep_t]
+        if S_st is not None and S_st.get("decks") and len(px):
+            import bridges_auto as _BA
+            kb_ = _BA.deck_dist(S_st, np.c_[px, py])[0] > 3.5
+            px, py, pz, pb = px[kb_], py[kb_], pz[kb_], pb[kb_]
         n_forest = len(px)
         if S_st is not None and S_st.get("net") is not None and lu is not None and "tcd" in lu:
             import touge as _TG
@@ -3979,6 +4000,10 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 import roadnet as _NET
                 fe_ = _NET.field_at(S_st, np.array([t_[:2] for t_ in extra_trees], float))
                 extra_trees = [t_ for t_, f_ in zip(extra_trees, fe_) if f_ > 0.45]
+            if S_st.get("decks") and extra_trees:
+                import bridges_auto as _BA
+                fe_ = _BA.deck_dist(S_st, np.array([t_[:2] for t_ in extra_trees], float))[0]
+                extra_trees = [t_ for t_, f_ in zip(extra_trees, fe_) if f_ > 3.0]
             log("open streets: %d trees / bushes kept off the streets" % (n0_ - len(extra_trees)))
         if extra_trees:
             et = np.array([t_[:3] for t_ in extra_trees], dtype=float)
@@ -4444,7 +4469,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                         tx_, ty_ = to_m.transform(pl_["lon"], pl_["lat"])
                         cap2_[np.hypot(x - (tx_ - ox), y - (ty_ - oy)) < (1000.0 if pl_.get("place") == "town" else 480.0)] = 50.0 / 3.6
                     _TCSP.write([os.path.join(ac_dir, s_, "data", "traffic.json") for s_ in layout_dummies], S_st,
-                                dict(x=x, y=y, z=zrb, hw=hwv if hwv is not None else np.full(N, hw), cap=cap2_,
+                                dict(x=x, y=y, z=zrb, hw=hwv if hwv is not None else np.full(N, hw), cap=cap2_, base=base,
                                      near=lambda P_: nearest_many(kd, np.asarray(P_, float))),
                                 (lambda P_: _ST3._z_fill(S_st, np.asarray(P_, float)) - base + 0.05) if S_st else None,
                                 log=log)

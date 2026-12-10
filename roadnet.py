@@ -127,6 +127,8 @@ def _members(S, L, log=print):
     S["narrow"] = narrow
     chain_of = np.full(len(ways), -1)
     tees, after = _tees(S, L, groups, rb_rings)
+    import bridges_auto as BA_
+    cuts_ = BA_.cuts(S)                                # (a street ends square where a bridge's deck takes over)
     for ns in _ordered(groups, ways, after):
         A, Bv, ha, hb, way = [], [], [], [], []
         for n in ns:
@@ -145,7 +147,9 @@ def _members(S, L, log=print):
             chain_of[n] = len(M)
         M.append(dict(kind="chain", A=np.vstack(A), B=np.vstack(Bv), ha=h, hb=h2, sh=np.zeros(len(h)),
                       way=np.concatenate(way), r=R_CLASS.get(ways[top]["cls"], 4.0), prio=ways[top]["prio"],
-                      tees=[t_ for n in ns for t_ in tees.get(n, ())]))
+                      tees=[t_ for n in ns for t_ in tees.get(n, ())],
+                      cuts=[(p_, u_, max(ways[n]["w"] for n in ns) / 2) for p_, u_ in cuts_
+                            if any(math.hypot(*(ways[n]["P"][k] - p_)) < 2.0 for n in ns for k in (0, -1))]))
     nM = len(M)
     conn = np.zeros((nM, nM), bool)
     # streets touching each other (any two samples of different chains closer than their half widths + 0.5 m)
@@ -463,6 +467,11 @@ def _tile_field(net, key):
                 D = np.maximum(D, 0.8 - poly_sdf(X, Y, Pb))
         else:
             D = _dist_segs(X, Y, A, B, m["ha"][sg], m["hb"][sg], m["sh"][sg])[0]
+        for p_, u_, h_ in m.get("cuts") or ():
+            if bx0 - 25.0 < p_[0] < bx1 + 25.0 and by0 - 25.0 < p_[1] < by1 + 25.0:
+                a_ = (X - p_[0]) * u_[0] + (Y - p_[1]) * u_[1]
+                o_ = np.abs((X - p_[0]) * -u_[1] + (Y - p_[1]) * u_[0])
+                D = np.maximum(D, np.minimum(np.minimum(a_, h_ + 2.0 - a_), h_ + 3.0 - o_))
         Dr = D                                               # the distance the corners' curves go by: far across a T, farther
         for foot, nm in m.get("tees") or ():
             if not (bx0 - 22.0 < foot[0] < bx1 + 22.0 and by0 - 22.0 < foot[1] < by1 + 22.0):
@@ -494,6 +503,17 @@ def _tile_field(net, key):
         upd = D < Ps
         Ps[upd] = D[upd]
         Os[upd] = mi
+    # a dual carriageway's narrow median stays grass: where its two sides join at the ends they count as streets that
+    # meet, and the corners' curves would pave the strip (and bury its guardrail) all along
+    md = net.get("med")
+    if md is not None and len(md):
+        md = md[(md[:, 0] > xs[0] - 8) & (md[:, 0] < xs[-1] + 8) & (md[:, 1] > ys[0] - 8) & (md[:, 1] < ys[-1] + 8)]
+        if len(md):
+            X, Y = np.meshgrid(xs, ys)
+            strip = np.zeros(F.shape, bool)
+            for x_, y_, g_ in md:
+                strip |= (X - x_) ** 2 + (Y - y_) ** 2 < (g_ / 2 + 1.6) ** 2
+            F = np.where(strip, np.maximum(F, Pl), F)
     # ease every corner (a small Gaussian on the distance field), then back to the tile itself
     ker = np.exp(-0.5 * (np.arange(-PAD, PAD + 1) * GRID / BLUR) ** 2)
     ker /= ker.sum()
@@ -790,6 +810,9 @@ def prepare(S, L, log=print, bbox=None, trace=False):
     L = dict(L, in_rb=in_rb)
     M, conn, chain_of = _members(S, L, log=log)
     net = dict(M=M, conn=conn, rbs=rbs, loop=_Loop(L, rbs), chain_of=chain_of)
+    import streets as ST_
+    md_ = [np.c_[M_, g_][g_ < 8.0] for M_, g_ in ST_.medians(dict(ways=S["ways"]))]
+    net["med"] = np.vstack(md_) if md_ else np.zeros((0, 3))
     try:
         import wear as WR
         WR.potholes(S, L, log=log)
@@ -1161,6 +1184,9 @@ def settle(S, loop_z, zr, log=print):
                 Anew[q] = A[q] + al[q] * fit
             A = Anew
         jump1 = np.abs(A[E[seam][:, 0]] - A[E[seam][:, 1]])
+        for q_ in np.argsort(-jump1)[:400:40]:
+            e_ = E[seam][q_]
+            log("   step %.2f m at (%.0f, %.0f): ways %s" % (jump1[q_], V[e_[0], 0], V[e_[0], 1], [(S["ways"][int(own[v_])]["id"], S["ways"][int(own[v_])]["cls"]) for v_ in e_ if own[v_] >= 0]))
         le = np.maximum(np.hypot(*(V[E[seam][:, 0]] - V[E[seam][:, 1]]).T), 0.05)
         log("road network: junction surfaces drawn smooth at %d vertices (moved up to %.2f m, RMS %.3f); steepest step where "
             "streets meet %.0f %% -> %.0f %% (99%%: %.0f %% -> %.0f %%), %.0f s" % (
