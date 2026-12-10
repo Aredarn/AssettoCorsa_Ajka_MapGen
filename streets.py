@@ -234,6 +234,8 @@ def underpass_pins(S, mask, z, log=print):
     zb = np.where(mask, z, np.concatenate([np.asarray(w["z"], float) for w in ways]))
     mask, z = mask.copy(), z.copy()
     for d in decks:
+        if "ids" in d:                                     # (bridges_auto.pins)
+            continue
         D = np.asarray(d["P"], float)
         mid = D[len(D) // 2] if len(D) > 2 else D.mean(0)
         depth, reach = float(d.get("depth", 5.5)), float(d.get("reach", 70.0))
@@ -322,6 +324,8 @@ def deck(B, S, near_loop):
     abutment walls down to the street in the cutting"""
     import roadnet as NET
     for d in S.get("decks") or ():
+        if "ids" in d:                                     # (bridges_auto.build)
+            continue
         D = np.asarray(d["P"], float)
         L = np.r_[0, np.cumsum(np.hypot(*np.diff(D, axis=0).T))]
         # extend 3 m at both ends so the deck sits on the approaches
@@ -467,6 +471,9 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
     # under it runs in a cutting (underpass_pins())
     decks_ = {int(u["bridge"]): dict(u) for u in (TC_.T.get("underpasses") or ())}
     deck_ways = []
+    import bridges_auto as BA_
+    auto_ = BA_.specs(elements, log=log) if TC_.T.get("auto_bridges", True) else {}
+    auto_ = {k: v for k, v in auto_.items() if k not in decks_}
     touge_ids = set((TC_.T.get("touge") or {}).get("ways") or ())
     n_fix, mv = 0, []
     for e in elements:
@@ -548,7 +555,8 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
                                      lanes=_lanes(t) if cls in MARKED else 0,
                                      oneway=t.get("oneway") == "yes" or ring, name=t.get("name", ""),
                                      service=t.get("service", "") if cls == "service" else "",
-                                     bridge=t.get("bridge") not in (None, "no")))
+                                     bridge=t.get("bridge") not in (None, "no"),
+                                     deck=auto_.get(int(e["id"])) if len(Q) >= len(P) - 1 else None))
                     n_m += float(np.hypot(*np.diff(Q, axis=0).T).sum())
             k = j + 1
     if displace is not None or aw:
@@ -561,6 +569,9 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
         log("open streets: %d cycle paths beside a carriageway (%.1f km) kept off the road surface" % (
             len(side), sum(float(np.hypot(*np.diff(s["P"], axis=0).T).sum()) for s in side) / 1000))
     _smooth_lines(ways)
+    ways, da_ = BA_.split(ways, log=log)               # bridges over roads / rails: decks of their own
+    deck_ways += da_
+    log("bridges: %d decks from OSM (%s)" % (len(da_), ", ".join("%s over %s" % ("+".join(map(str, d_["ids"])), "/".join(d_["over"])) for d_ in da_)))
     # sample table for distance queries
     xs, ys, hws, prio, wid = [], [], [], [], []
     for n, w in enumerate(ways):

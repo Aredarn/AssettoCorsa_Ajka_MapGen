@@ -102,6 +102,9 @@ def write(path_list, S, loop, surf_z, log=print):
     loop: dict(x, y, z (scene heights), hw (per sample), cap (speed limit m/s per sample)).
     surf_z(P) -> scene heights of the street surface at P (streets.ribbon_z without prio)."""
     import streets as ST
+    import bridges_auto as BA
+    if S and S.get("ways"):
+        S = BA.with_decks(S)                                # (a lane runs on over a bridge)
     lanes, inters = [], []
     lid = [0]
 
@@ -191,13 +194,13 @@ def write(path_list, S, loop, surf_z, log=print):
             half = w0["w"] / 2
             Pt = _thin(P, 2) if not closed else _thin(P[:-1], 2)
             if w0.get("oneway") or w0.get("ring"):
-                lane(nm, Pt, surf_z(Pt), role, prio_off, closed)
+                lane(nm, Pt, BA.lane_z(S, seq, Pt, surf_z, loop.get("base", 0.0)), role, prio_off, closed)
                 n_st += 1
             else:
                 Pr = _offset(Pt, half * 0.5)
-                lane(nm, Pr, surf_z(Pr), role, prio_off, closed)
+                lane(nm, Pr, BA.lane_z(S, seq, Pr, surf_z, loop.get("base", 0.0)), role, prio_off, closed)
                 Pb = _offset(Pt[::-1], half * 0.5)
-                lane(nm + " (back)", Pb, surf_z(Pb), role, prio_off, closed)
+                lane(nm + " (back)", Pb, BA.lane_z(S, seq, Pb, surf_z, loop.get("base", 0.0)), role, prio_off, closed)
                 n_st += 2
         # junctions: street ends on another street / the loop road, and streets crossing
         sx, sy, shw, swid = S["sx"], S["sy"], S["shw"], S["swid"]

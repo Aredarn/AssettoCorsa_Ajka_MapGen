@@ -87,7 +87,7 @@ def prepare(data, to_local, near, dem_at, road_z_at, hw, log=print, inside=None)
                         w = np.clip(1.0 - np.abs(sr - sr[pk]) / 80.0, 0, 1) ** 1.5
                         z = z * (1 - w) + target * w
                 tracks.append(dict(P=Pr, z=z, s=sr, crossing=on, xloop=on.copy(), disused=disused, lifted=lifted,
-                                   way=e["id"], usage=t.get("usage") or t.get("service") or "",
+                                   way=e["id"], rail_bridge=t.get("bridge") not in (None, "no"), usage=t.get("usage") or t.get("service") or "",
                                    electrified=t.get("electrified") == "contact_line"))
             k = j + 1
     log("railway: %d track pieces, %.1f km within %d m of the road, %d level crossings in the data" % (
@@ -256,6 +256,8 @@ def terrain_points(rail, near, hw):
     """formation level beside the ballast (+-2.4 m, 0.45 m under the rail top), every 6 m, not on the road"""
     pts, zs = [], []
     for t in rail["tracks"]:
+        if t.get("rail_bridge") and t.get("over"):           # a bridge over a street: no embankment across it
+            continue
         P, z = t["P"], t["z"]
         d = np.gradient(P, axis=0)
         d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-6)

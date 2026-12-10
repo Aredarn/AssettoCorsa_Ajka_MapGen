@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v89** (2026-12-10 16:55): Real bridges built automatically from OSM (bridges_auto.py): Herend, Marko viaduct, Band, Varoslod and others - decks, piers, guardrails, ramps, railway bridges with the road sunk under them; road 8's median kept; terrain kept below decks. Not yet driven in game. Note: the code of bridges_auto.py and build_track.py was edited again before this commit, so those files arrive with the merged-track commit.
 - **v88** (2026-12-09 14:09): Ajka map for the three-region merge (Ajka + Bakony region + ajka_ext region); the merged track is released as ajka-bakony-v88. This build's own code edits (trackcfg.py) were not archived separately; they arrive with the merged-track commit.
 - **v87** (2026-12-09 10:53): Paved Harskut connector: the backdrop cut for it. Note: this build's own trackcfg.py was edited again before it could be committed; it arrives in the next commit.
 - **v86** (2026-12-09 01:26): Merged-map preparation: seam at Herend (lon 17.762, the Ajka region keeps the west side) and no backdrop hills where the Bakony region has its own terrain; otherwise as v85. Not installed (only linked into the ajka_bakony_test folder). Note: this build's own trackcfg.py, landuse.py and fences.py were edited again before it could be committed; their changes arrive in later commits.

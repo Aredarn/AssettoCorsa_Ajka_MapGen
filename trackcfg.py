@@ -249,11 +249,8 @@ TRACKS = {
         rural_ways=[98861840, 175586421, 175586423, 80675298,
                     300347499, 244955102, 1237496688, 244955086, 294906726, 294906725],   # 7309 south of Padragkut
         # the works road's bridge over the Padrag - Tosok road: the road runs under it in a cutting (the driver)
-        underpasses=[dict(bridge=424764399, road=98861840, depth=5.5, reach=75.0),
-                     # Herend (the driver, v79: "the bridge is missing"): 73115 and 8313 cross over the dual road 8 -
-                     # every street under the deck (both carriageways, the slip roads) sinks into the cutting
-                     # (v80: road 8 stays at grade, 73115 climbs over it on embankments - "the bridge sank", the driver)
-                     dict(bridge=318043062, auto=True, **{"raise": True}, clearance=7.0, reach=170.0)],
+        # (every other bridge over a road or a railway comes from OSM by itself: bridges_auto.py)
+        underpasses=[dict(bridge=424764399, road=98861840, depth=5.5, reach=75.0)],
         # the hills on the horizon (Somlo to the west, the Kab-hegy to the south-east): a coarse backdrop this far out
         backdrop_km=26.0,
         # merged map: no backdrop hills where the Bakony region has its own terrain (route + villages + Harskut road)

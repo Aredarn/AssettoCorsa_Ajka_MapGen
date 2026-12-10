@@ -2016,6 +2016,8 @@ def build(ctx, elements, mly_feats=None):
         ST.furniture(B, B.S, ctx["near_loop"])
         try:
             ST.deck(B, B.S, ctx["near_loop"])                 # road bridges over a street in a cutting
+            import bridges_auto as BA_
+            BA_.build(B, B.S, ctx.get("railway"))             # the decks from OSM, with their physics
             ST.median_rails(B, B.S)                           # dual carriageways: a guardrail down the median
             if ctx.get("survey_rails"):                        # the guardrails where they really stand (survey)
                 ST.survey_guardrails(B, B.S, ctx["survey_rails"])
