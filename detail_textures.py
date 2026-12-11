@@ -28,10 +28,10 @@ SCANS = {
     "roof_iron": ("corrugated_iron", 1.12, 0.6, 1.0, (1.0, 1.0, 1.0)),
     "wood": ("brown_planks_03", 1.0, 0.9, 1.0, (1.0, 1.0, 1.0)),
     "concrete": ("concrete_wall_008", 2.71, 0.5, 0.82, (1.0, 0.99, 0.97)),   # fence base: weathered
-    "socle": ("concrete_wall_008", 2.71, 0.45, 0.62, (1.04, 0.93, 0.80)),   # the darker beige-brown house plinth
+    "socle": ("concrete_wall_008", 2.71, 0.45, 0.80, (1.04, 0.97, 0.88)),   # the darker beige-brown house plinth
     "stone": ("quarry_wall", 3.0, 0.55, 0.92, (1.04, 1.0, 0.92)),            # Csesznek castle: pale limestone masonry
 }
-CONTRAST = {"wall_white": 0.45, "wall_beige": 1.0, "wall_yellow": 0.8}
+CONTRAST = {"wall_white": 0.16, "wall_beige": 0.6, "wall_yellow": 0.5}
 SIZES = {k: v[1] for k, v in SCANS.items()}
 SIZES["metal"] = 1.0
 
@@ -296,6 +296,10 @@ def make_all(village_names=()):
     carmodels.make_textures(TEX)                          # the driver's cars: fronts, rears, rims
     import fences
     fences.make_textures(TEX)
+    import fuel_tex
+    fuel_tex.make_textures(TEX)                           # the fuel stations' atlas
+    import bld_tex
+    bld_tex.make_textures(TEX)                            # the buildings' atlas (v92)
     import ajka_landmarks
     ajka_landmarks.make_textures(TEX)                     # Ajka's landmarks: storey tiles, silver vault, helipad                             # fence panels with alpha
     _sign_faces()

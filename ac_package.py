@@ -50,6 +50,34 @@ def _png_for(stem, tex_dir):
     return os.path.join(tex_dir, stem + ".png")
 
 
+# v92: how far each kind of thing is drawn, metres (0 = always). Every mesh of three regions used to go to the graphics
+# card whichever way the car looked: 12 800 meshes and 7 M triangles in an average view, most of them kilometres away and
+# smaller than a pixel. The distance is where the thing is ~1 pixel at 1080p; the mesh's own radius is added.
+SMALL = ("det_sg_", "det_sign", "det_delineator", "det_door", "det_iron", "det_pothole", "det_patch", "det_shop", "det_adboard",
+         "det_priority", "det_chevron", "det_warn", "det_limit", "det_busstop", "det_fence_picket", "det_xing", "det_andrew", "det_fs",
+         "det_mud", "det_mly")
+MID = ("det_bld", "det_window", "det_wire", "det_fence", "det_paint", "det_kerb", "det_edge", "det_car", "det_lamp", "det_socle", "det_rail",
+       "det_glass", "crop_", "det_paver", "det_gravel", "det_track")
+
+
+def draw_distance(key, mat, V):
+    if key == "PLANT":
+        return 170.0
+    if key == "TREEF":
+        return 2200.0
+    lo, hi = V.min(0), V.max(0)
+    rad = 0.5 * float(np.linalg.norm(hi - lo))
+    if key == "TREE":
+        return 4500.0 + rad
+    if key == "DETF" or not mat.startswith(("det_", "crop_")):     # towers, castles, terrain, the road: always
+        return 0.0
+    if mat.startswith(SMALL):
+        return 900.0 + rad
+    if mat.startswith(MID):
+        return 1800.0 + rad
+    return 5500.0 + rad                                             # walls, roofs, concrete, metal, streets
+
+
 def write_kn5_file(path, root_name, records, dummies, tex_dir, cache_dir, sprite_keys, log=print, extra_mats=None):
     """records: dicts(name, V (Blender coords), F, UV (per vertex, Blender v), mats [names], face_mat or None)
     dummies: [(name, 4x4 row-vector matrix in AC space)]"""
@@ -129,7 +157,7 @@ def write_kn5_file(path, root_name, records, dummies, tex_dir, cache_dir, sprite
                 # forest roads ran at 21 fps with every one of them drawn to the horizon)
                 w.add_mesh(nm, Vp, Np, UVp, Tp, Fl, mname, cast_shadow=0 if (flat or plant or far_tree) else 1,
                            renderable=0 if mname == "tree_collision" else 1,
-                           lod=(0.0, 170.0) if plant else (0.0, 2200.0) if far_tree else (0.0, 0.0))
+                           lod=(0.0, draw_distance(key, mname, Vp)))
                 n_pieces += 1
                 if key == "ROAD" and UNDER_SKIN:
                     c = counters[key] = counters.get(key, 0) + 1
@@ -138,6 +166,7 @@ def write_kn5_file(path, root_name, records, dummies, tex_dir, cache_dir, sprite
                     Vd[:, 1] -= UNDER_SKIN
                     w.add_mesh(nm2, Vd, Np, UVp, Tp, Fl, "tree_collision", cast_shadow=0, renderable=0)
                     n_pieces += 1
+        rec.clear()                                          # written: its arrays are no longer needed
     size = w.write(path)
     log("kn5: %s  %.0f MB | %d meshes, %d dummies, %.2f M vertices, %.2f M triangles" % (
         os.path.basename(path), size / 1e6, w.stats["meshes"], w.stats["dummies"], w.stats["verts"] / 1e6,

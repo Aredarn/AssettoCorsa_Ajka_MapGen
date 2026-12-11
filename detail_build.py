@@ -30,16 +30,26 @@ class Geo:
 
     def __init__(self):
         self.buf = {}
+        self.far = False              # True while something tall is built (towers, churches, pylons): drawn at any distance
 
     def add(self, mat, V, F, UV, group="vis"):
         V = np.asarray(V, float).reshape(-1, 3)
-        F = np.asarray(F, np.int64).reshape(-1, 3)
+        F = np.asarray(F, np.int32).reshape(-1, 3)
         UV = np.asarray(UV, float).reshape(-1, 2)
-        b = self.buf.setdefault((mat, group), [[], [], [], 0])
+        if self.far and group == "vis":
+            group = "far"
+        b = self.buf.setdefault((mat, group), [[], [], [], 0, {}])
         b[0].append(V)
-        b[1].append(F + b[3])
+        b[1].append(F + np.int32(b[3]))
         b[2].append(UV)
         b[3] += len(V)
+        n = b[4].get("n", 0) + 1                               # (millions of tiny arrays cost GBs: packed now and then)
+        if n >= 4000:
+            k = b[4].get("k", 0)
+            for j in (0, 1, 2):
+                b[j][k:] = [np.vstack(b[j][k:])]
+            b[4]["k"], n = k + 1, 0
+        b[4]["n"] = n
 
     def quad(self, mat, p0, p1, p2, p3, uv=((0, 0), (1, 0), (1, 1), (0, 1)), group="vis", double=False):
         """p0..p3 counter-clockwise seen from the front"""
@@ -353,11 +363,15 @@ class DetailBuilder:
             b["tags"] = tags                             # (read again further down)
             if AL_.handles(b.get("id")):                 # Ajka's landmarks as they stand (ajka_landmarks.py)
                 try:
-                    if AL_.build_building(self, b.get("id"), P, tags):
+                    self.g.far = True
+                    ok_ = AL_.build_building(self, b.get("id"), P, tags)
+                    self.g.far = False
+                    if ok_:
                         n_house += 1
                         continue
                 except Exception as e_:  # noqa
                     import traceback
+                    self.g.far = False
                     print("[track] landmark %s failed: %s" % (b.get("id"), e_))
                     traceback.print_exc()
             if PL_.custom(tags):                         # Szent Istvan u. 59, Kele u. 15 / 15A (places.py)
@@ -466,6 +480,9 @@ class DetailBuilder:
         group = "phys" if dmin < 40.0 else "vis"
         clad = str(rng.choice(["det_clad_grey", "det_clad_blue", "det_clad_red"], p=[0.6, 0.25, 0.15]))
         n = len(P)
+        import bld as BD
+        A_ = BD.Acc()
+        r2_ = np.random.default_rng(int(rng.integers(2 ** 31)))
         mids = (P + np.roll(P, -1, axis=0)) / 2
         front = int(np.argmin([self.road_dist(float(mx), float(my)) for mx, my in mids]))
         per = 0.0
@@ -482,39 +499,17 @@ class DetailBuilder:
                         uv=((per / 4.0, 0), ((per + L) / 4.0, 0), ((per + L) / 4.0, (top - zs) / 4.0),
                             (per / 4.0, (top - zs) / 4.0)), group=group)
             per += L
-            if L < 8.0:
-                continue
-            d = (p1 - p0) / L
-            out = np.array([d[1], -d[0]]) * 0.04
-            # high window band: 3 m panes with 1 m posts, 1.2 m tall, 1.4 m under the eaves
-            zb = top - 2.6
-            t = 1.5
-            while t + 3.0 <= L - 1.5:
-                a, b2 = p0 + d * t + out, p0 + d * (t + 3.0) + out
-                self.g.quad("det_window", (a[0], a[1], zb), (b2[0], b2[1], zb), (b2[0], b2[1], zb + 1.2), (a[0], a[1], zb + 1.2))
-                t += 4.0
-            if i == front:
-                # roller doors on the street side: 4.5 m wide, 4.8 m tall (lower for low halls)
-                nd = int(np.clip(L // 25.0, 1, 4))
-                dh = min(4.8, h - 3.2)
-                for k in range(nd):
-                    tc = (k + 0.5) * L / nd
-                    a, b2 = p0 + d * (tc - 2.25) + out, p0 + d * (tc + 2.25) + out
-                    self.g.quad("det_metal", (a[0], a[1], floor), (b2[0], b2[1], floor), (b2[0], b2[1], floor + dh),
-                                (a[0], a[1], floor + dh), uv=((0, 0), (2, 0), (2, 2), (0, 2)))
+            BD.hall_wall(A_, p0, (p1 - p0) / L, L, floor, top, i == front, dmin < 60.0, dmin < 250.0, r2_, clad, h)
+            # (v92: bld.hall_wall does the windows, doors and flashings)
         # flat roof with a low parapet
         zt = top + 0.4
         for i in range(n):
             p0, p1 = P[i], P[(i + 1) % n]
             self.g.quad(clad, (p0[0], p0[1], top), (p1[0], p1[1], top), (p1[0], p1[1], zt), (p0[0], p0[1], zt),
                         uv=((0, 0), (1, 0), (1, 0.1), (0, 0.1)), group=group)
-        cx_, cy_ = P.mean(0)
-        for i in range(n):
-            p0, p1 = P[i], P[(i + 1) % n]
-            self.g.tri("det_roof_grey", (cx_, cy_, zt - 0.1), (p0[0], p0[1], zt - 0.1), (p1[0], p1[1], zt - 0.1),
-                       uv=((cx_ / 4, cy_ / 4), (p0[0] / 4, p0[1] / 4), (p1[0] / 4, p1[1] / 4)))
-            self.g.tri("det_roof_grey", (cx_, cy_, zt - 0.1), (p1[0], p1[1], zt - 0.1), (p0[0], p0[1], zt - 0.1),
-                       uv=((cx_ / 4, cy_ / 4), (p1[0] / 4, p1[1] / 4), (p0[0] / 4, p0[1] / 4)))
+        if not BD.hall_roof(self, A_, P, top, clad, dmin < 60.0, dmin < 250.0, group):
+            BD.flat_roof(self, A_, P, zt - 0.15, zt, "det_roof_grey", dmin < 60.0, dmin < 250.0, r2_)
+        A_.flush(self.g)
         self.notes["industrial_halls"] = self.notes.get("industrial_halls", 0) + 1
 
     def _block_wall(self, p0, p1, L, d, floor, zs, top, wall_mat, accent, rail_mat, entrances, long_side, dmin, rng, gable=False):
@@ -529,6 +524,11 @@ class DetailBuilder:
             a, b = p0 + d * t0 + out * o, p0 + d * t1 + out * o
             g.quad(mat, (a[0], a[1], z0), (b[0], b[1], z0), (b[0], b[1], z1), (a[0], a[1], z1), uv=uv)
         detail = dmin < 260.0
+        import bld as BD
+        fr_, win1 = BD.Fr(p0, d), str(rng.choice(["w_roll", "w_mod", "w_attic"]))
+
+        def aq(cell, t0, t1, z0, z1, o=0.03, lit=False):
+            fr_.q(self._acc, cell, t0, t1, z0, z1, o, "det_bldlit" if lit else "det_bld")
         if detail:
             for fl in range(1, n_fl):
                 z = floor + fl * fh
@@ -541,6 +541,9 @@ class DetailBuilder:
             return
         m = max(1, int((L - 0.6) // 3.0))
         pan = L / m
+        if dmin < 120.0:                                        # the upright joints of the panels
+            for k in range(1, m):
+                wq("det_concrete", k * pan - 0.02, k * pan + 0.02, zs, top, 0.011, ((0, 0), (0.02, 0), (0.02, (top - zs) / 2.7), (0, (top - zs) / 2.7)))
         for k in range(m):
             t = (k + 0.5) * pan
             stair = entrances and m >= 4 and k % 6 == 2
@@ -549,7 +552,7 @@ class DetailBuilder:
                 if detail:
                     wq(accent, t - 1.25, t + 1.25, zs, top, 0.02,
                        ((0, 0), (2.5 / 1.4, 0), (2.5 / 1.4, (top - zs) / 1.4), (0, (top - zs) / 1.4)))
-                wq("det_door", t - 0.8, t + 0.8, floor - 0.02, floor + 2.25, 0.05)
+                aq("d_block", t - 0.9, t + 0.9, floor - 0.02, floor + 2.35, 0.05)
                 if detail:
                     a, b = p0 + d * (t - 1.35), p0 + d * (t + 1.35)            # canopy slab, step
                     a2, b2 = a + out * 1.25, b + out * 1.25
@@ -561,14 +564,13 @@ class DetailBuilder:
                           yaw=math.atan2(d[1], d[0]), tile=2.7)
                 for fl in range(1, n_fl):
                     z = floor + fl * fh - 0.25
-                    wq("det_window_lit" if rng.random() < 0.5 else "det_window", t - 0.65, t + 0.65, z, z + 0.95, 0.04)
+                    aq("w_stair", t - 0.8, t + 0.8, z - 0.1, z + 1.35, 0.04, rng.random() < 0.5)
                 continue
             for fl in range(n_fl):
                 z = floor + fl * fh
-                lit = "det_window_lit" if rng.random() < 0.3 else "det_window"
+                lit = rng.random() < 0.3
                 if balc and fl >= 1:
-                    wq(lit, t - 1.15, t - 0.2, z + 0.05, z + 2.2, 0.03)               # balcony door, window beside it
-                    wq(lit, t - 0.1, t + 1.15, z + 0.85, z + 2.2, 0.03)
+                    aq("w_balc", t - 1.2, t + 1.2, z + 0.03, z + 2.25, 0.03, lit)     # balcony door, window beside it
                     hw, dp = min(1.45, pan / 2 - 0.05), 1.15
                     a, b = p0 + d * (t - hw), p0 + d * (t + hw)
                     a2, b2 = a + out * dp, b + out * dp
@@ -583,7 +585,7 @@ class DetailBuilder:
                         g.quad(rail_mat, c(b, zb), c(b2, zb), c(b2, zb + 1.0), c(b, zb + 1.0), uv=((0, 0), (0.8, 0), (0.8, 0.7), (0, 0.7)), double=True)
                     continue
                 w, h = (1.75, 1.45) if pan > 2.6 else (1.1, 1.35)
-                wq(lit, t - w / 2, t + w / 2, z + 0.85, z + 0.85 + h, 0.03)
+                aq("w_pan" if w > 1.5 else win1, t - w / 2, t + w / 2, z + 0.85, z + 0.85 + h, 0.03, lit)
 
     def house(self, P, area, tags, church, shed, dmin, bid=None):
         rng = np.random.default_rng(abs(hash((round(P[0, 0], 1), round(P[0, 1], 1)))) % (2 ** 32))
@@ -661,6 +663,12 @@ class DetailBuilder:
             rail_mat = str(rng.choice(["det_wall_white", "det_concrete", "det_wood", accent], p=[.3, .25, .15, .3]))
             self.notes["blocks_of_flats"] = self.notes.get("blocks_of_flats", 0) + 1
         tile_w = TILE[wall_mat[4:]] * (0.5 if block else 1.0)
+        import bld as BD                                   # v92: windows, doors, gutters, chimneys, roof furniture
+        A_ = BD.Acc()
+        r2_ = np.random.default_rng(int(rng.integers(2 ** 31)))
+        sty_ = BD.style(r2_)
+        near_, mid_ = dmin < 34.0, dmin < 90.0
+        self._acc = A_
 
         # walls: concrete plinth up to floor + 0.3, plaster above
         n = len(P)
@@ -700,40 +708,13 @@ class DetailBuilder:
                 gable = L < 14.0 and L < 0.55 * max(elen) and min(cr) > 0.7 and min(elen[i - 1], elen[(i + 1) % n]) > 1.2 * L
                 self._block_wall(p0, p1, L, d, floor, zs, top, wall_mat, accent, rail_mat, i == door_edge,
                                  L > 0.55 * max(elen), dmin, rng, gable)
+                BD.block_trim(A_, BD.Fr(p0, d), L, floor, top, dmin < 120.0, dmin < 400.0, gable)
                 continue
-            count = int((L - 1.0) // 2.8) if not church else int((L - 2.0) // 4.0)
-            if count <= 0:
+            if church:
+                BD.church_wall(A_, p0, d, L, floor, top, dmin < 150.0)
                 continue
-            slots = [(k + 0.5) * L / count for k in range(count)]
-            door_at = L / 2 if i == door_edge else None
-            # one row of windows per storey (blocks of flats, offices, two-storey houses)
-            n_fl = 1 if church else max(1, int(round((top - floor) / 2.9)))
-            for fl, t in [(fl_, t_) for fl_ in range(n_fl) for t_ in slots]:
-                if fl == 0 and door_at is not None and abs(t - door_at) < 1.4:
-                    continue
-                w, h = (1.1, 1.3) if not church else (1.2, 3.2)
-                zb = floor + (0.95 if not church else 2.5) + fl * (top - floor) / n_fl
-                a = p0 + d * (t - w / 2) + nrm
-                b2 = p0 + d * (t + w / 2) + nrm
-                wmat = "det_window_lit" if (not church and rng.random() < 0.3) else "det_window"   # some lit at night
-                self.g.quad(wmat, (a[0], a[1], zb), (b2[0], b2[1], zb), (b2[0], b2[1], zb + h), (a[0], a[1], zb + h))
-                if dmin < 60.0 and fl < 2:
-                    # stone sill below and roller-shutter box above give the window some depth: only the faces
-                    # that can be seen (front + top of the sill, front of the box) - 6 triangles, not 20
-                    out = nrm / 0.03
-                    sa = p0 + d * (t - w / 2 - 0.06)
-                    sb = p0 + d * (t + w / 2 + 0.06)
-                    fa, fb = sa + out * 0.14, sb + out * 0.14
-                    self.g.quad("det_concrete", (fa[0], fa[1], zb - 0.06), (fb[0], fb[1], zb - 0.06),
-                                (fb[0], fb[1], zb), (fa[0], fa[1], zb))
-                    self.g.quad("det_concrete", (fa[0], fa[1], zb), (fb[0], fb[1], zb), (sb[0], sb[1], zb), (sa[0], sa[1], zb))
-                    ga, gb = sa + out * 0.12, sb + out * 0.12
-                    self.g.quad(wall_mat, (ga[0], ga[1], zb + h), (gb[0], gb[1], zb + h), (gb[0], gb[1], zb + h + 0.22),
-                                (ga[0], ga[1], zb + h + 0.22), uv=((0, 0), (1, 0), (1, 0.1), (0, 0.1)))
-            if door_at is not None:
-                a = p0 + d * (door_at - 0.5) + nrm
-                b2 = p0 + d * (door_at + 0.5) + nrm
-                self.g.quad("det_door", (a[0], a[1], floor), (b2[0], b2[1], floor), (b2[0], b2[1], floor + 2.1), (a[0], a[1], floor + 2.1))
+            n_fl = max(1, int(round((top - floor) / 2.9)))
+            BD.house_wall(A_, sty_, p0, d, L, floor, top, n_fl, i == door_edge, near_, mid_, r2_)
 
         # roof over the oriented rectangle
         c, a, b, th = min_rect(P)
@@ -745,19 +726,14 @@ class DetailBuilder:
         if not church and ((area > 450.0 and commercial) or squarish_big or (area / rect_area < 0.72 and area > 120.0)):
             # big halls, farm complexes, L / U shapes: a flat roof over the real outline (a hip roof over the whole
             # bounding rectangle made orange "pyramids" bigger than the building)
-            zt = top + 0.25
+            zt = top + (0.45 if block or area > 450.0 else 0.25)
             for i in range(n):                                   # parapet
                 p0, p1 = P[i], P[(i + 1) % n]
                 self.g.quad(wall_mat, (p0[0], p0[1], top), (p1[0], p1[1], top), (p1[0], p1[1], zt), (p0[0], p0[1], zt),
                             uv=((0, 0), (1, 0), (1, 0.1), (0, 0.1)), group=group)
-            cx_, cy_ = cen
             rm = "det_roof_grey" if rng.random() < 0.7 else "det_roof_iron"
-            for i in range(n):
-                p0, p1 = P[i], P[(i + 1) % n]
-                self.g.tri(rm, (cx_, cy_, zt - 0.05), (p0[0], p0[1], zt - 0.05), (p1[0], p1[1], zt - 0.05),
-                           uv=((cx_ / 4, cy_ / 4), (p0[0] / 4, p0[1] / 4), (p1[0] / 4, p1[1] / 4)))
-                self.g.tri(rm, (cx_, cy_, zt - 0.05), (p1[0], p1[1], zt - 0.05), (p0[0], p0[1], zt - 0.05),
-                           uv=((cx_ / 4, cy_ / 4), (p1[0] / 4, p1[1] / 4), (p0[0] / 4, p0[1] / 4)))
+            BD.flat_roof(self, A_, P, zt - 0.3 if zt - top > 0.3 else zt - 0.05, zt, rm, dmin < 60.0, dmin < 250.0, r2_, block)
+            A_.flush(self.g)
             return
         # Bakonykoppany / Bakonybel (Street View 2024): mostly low hip roofs on the single-storey houses
         hip = (a / max(b, 0.1) < 1.3) or (area / rect_area < 0.78) or (not shed and not church and rng.random() < 0.65)
@@ -811,28 +787,14 @@ class DetailBuilder:
             self.g.tri(roof_mat, corners[1], ridge[1], corners[2], uv=((0, 0), (B / tr, end_len / tr), (2 * B / tr, 0)))
             self.g.tri(roof_mat, corners[3], ridge[0], corners[0], uv=((0, 0), (B / tr, end_len / tr), (2 * B / tr, 0)))
             # the flat top inside the eaves would show from below on tall roofs; close it with the wall top
-        # fascia board along the eaves (the roof is not a paper-thin sheet)
         if not church:
-            fz0, fz1 = z_eave - 0.2, z_eave + 0.02
-            if hip:
-                cs_ = [W(-A, -B, 0), W(A, -B, 0), W(A, B, 0), W(-A, B, 0)]
-            else:
-                cs_ = [W(-A, -B, 0), W(A, -B, 0), W(A, B, 0), W(-A, B, 0)]
-            for k_ in range(4):
-                if not hip and k_ % 2 == 1:
-                    continue                                   # gable ends have no eave board
-                p_, q_ = cs_[k_], cs_[(k_ + 1) % 4]
-                self.g.quad("det_wood", (p_[0], p_[1], fz0), (q_[0], q_[1], fz0), (q_[0], q_[1], fz1), (p_[0], p_[1], fz1),
-                            uv=((0, 0), (2.0, 0), (2.0, 0.2), (0, 0.2)), double=True)
-        if not shed and not church and rng.random() < 0.75:
-            u0 = rng.uniform(-0.4, 0.4) * a
-            v0 = rng.uniform(0.1, 0.35) * b * rng.choice([-1, 1])
-            hz = top + (b - abs(v0)) * math.tan(pitch)
-            cxw, cyw, _ = W(u0, v0, 0)
-            self.g.box("det_wall_white" if rng.random() < 0.6 else "det_concrete", (cxw, cyw, hz - 0.6),
-                       (0.45, 0.45, z_ridge - hz + 1.4), yaw=th, tile=1.0)
+            ci_ = roof_mat[len("det_roof_c"):]
+            rsw_ = "ridge%s" % ci_ if ci_.isdigit() and int(ci_) < 6 else {"det_roof_clay": "ridge0", "det_roof_clay2": "ridge1", "det_roof_iron": "steel"}.get(roof_mat, "ridge3")
+            BD.roof(A_, sty_, W, a, b, o, hip, z_eave, z_ridge, top, pitch, rsw_, near_, mid_, r2_, shed,
+                    area / rect_area > 0.9, floor - 0.3)
         if church:
             self.church_tower(W, a, b, top, floor, th)
+        A_.flush(self.g)
         if not shed and not church and levels <= 2 and area < 400.0 and tags.get("building", "yes") in (
                 "house", "residential", "yes", "detached", "semidetached_house", "farm", "bungalow", "terrace"):
             self._fence_houses.append((P, tags, levels))    # the plot fences come after all the houses (fences.py)
@@ -889,27 +851,11 @@ class DetailBuilder:
         d2 = self.nearest(e2[0], e2[1])[1]
         cxw, cyw, _ = e1 if d1 < d2 else e2
         h = 22.0
-        self.g.box("det_wall_white", (cxw, cyw, floor - 0.3), (side, side, h + 0.3), yaw=th, tile=1.0)
-        # louvred bell openings (dark windows) and a spire
-        s = side / 2
-        ct, st = math.cos(th), math.sin(th)
-
-        def T(u, v, z):
-            return (cxw + u * ct - v * st, cyw + u * st + v * ct, z)
-        for k in range(4):
-            ang = k * math.pi / 2
-            u, v = math.cos(ang) * (s + 0.03), math.sin(ang) * (s + 0.03)
-            du, dv = -math.sin(ang) * 0.6, math.cos(ang) * 0.6
-            z0 = floor + h - 4.0
-            self.g.quad("det_window", T(u - du, v - dv, z0), T(u + du, v + dv, z0), T(u + du, v + dv, z0 + 2.2),
-                        T(u - du, v - dv, z0 + 2.2))
-        apex = T(0, 0, floor + h + 7.5)
-        base = [T(-s - 0.2, -s - 0.2, floor + h), T(s + 0.2, -s - 0.2, floor + h), T(s + 0.2, s + 0.2, floor + h), T(-s - 0.2, s + 0.2, floor + h)]
-        for k in range(4):
-            self.g.tri("det_roof_iron", base[k], base[(k + 1) % 4], apex, uv=((0, 0), (side / 1.12, 0), (side / 2.24, 7.5 / 1.12)))
-        # cross on top
-        self.g.box("det_metal", (apex[0], apex[1], apex[2] - 0.1), (0.08, 0.08, 1.6), yaw=th, uv_full=True)
-        self.g.box("det_metal", (apex[0], apex[1], apex[2] + 0.9), (0.7, 0.08, 0.08), yaw=th, uv_full=True)
+        self.g.box("det_wall_white", (cxw, cyw, floor - 0.3), (side, side, h + 0.3), yaw=th, tile=1.0, group="far")
+        import bld as BD
+        A2_ = BD.Acc()
+        BD.church_tower(A2_, cxw, cyw, th, side, floor, h, np.random.default_rng(int(abs(cxw) * 7 + abs(cyw) * 13)))
+        A2_.flush(self.g, "far")
 
     # ------------------------------------------------------------ villages (for signs, delineators, lamps)
     def village_runs(self, residential, places, building_polys):
@@ -1716,7 +1662,7 @@ class DetailBuilder:
     # ------------------------------------------------------------ output
     ON_ROAD_OK = ("det_paint", "det_rail", "det_rail_rust", "det_rail_x", "det_xing_panel", "det_ballast", "det_ballast_old",
                   "det_wire", "det_streetm", "det_streetr", "det_asphalt", "det_street", "det_car", "det_kerb", "det_edge", "det_iron",
-                  "det_street_old", "det_pothole", "det_patch", "det_water",
+                  "det_street_old", "det_pothole", "det_patch", "det_water", "det_fs", "det_fs_paver",
                   # the driver's cars parked in the garages' yard (carmodels.py)
                   "det_car_superb", "det_car_octavia", "det_car_a6", "det_car_gs300", "det_car_is200")
 
@@ -1782,10 +1728,13 @@ class DetailBuilder:
             print("road cells failed:", e)
             road_k = None
         n_cut = 0
+        import trackcfg as TCp_
+        fuel_ = bool(TCp_.T.get("fuel_stations"))
         rbs_ = (self.S or {}).get("rbs") or []
         RB_OK = ("det_asphalt", "det_paint", "det_lawn", "det_concrete", "det_sg_yield", "det_sg_r_roundabout",
                  "det_signback", "det_metal")
-        for (mat, group), (Vs, Fs, UVs, _) in self.g.buf.items():
+        for mat, group in list(self.g.buf):
+            Vs, Fs, UVs = self.g.buf.pop((mat, group))[:3]
             V = np.vstack(Vs)
             F = np.vstack(Fs)
             UV = np.vstack(UVs)
@@ -1825,6 +1774,15 @@ class DetailBuilder:
                         if not len(F):
                             continue
 
+            if fuel_ and group != "road" and (mat not in self.ON_ROAD_OK or mat == "det_car") and mat != "det_wire" and len(F):
+                # ... nor on a fuel station's forecourt or lanes, at any height but the wires (mapped lamps, fences)
+                import fuel as FU_
+                bad = FU_.on_forecourt(V[F].mean(axis=1), 1.0)
+                if bad.any():
+                    n_cut += int(bad.sum())
+                    F = F[~bad]
+                    if not len(F):
+                        continue
             cen = V[F].mean(axis=1)[:, :2]
             cell = np.floor(cen / chunk_m).astype(np.int64)
             keys, inv = np.unique(cell, axis=0, return_inverse=True)
@@ -2029,16 +1987,29 @@ def build(ctx, elements, mly_feats=None):
             traceback.print_exc()
         try:
             import ajka_landmarks as AL_
+            B.g.far = True
             AL_.build_extras(B, ctx.get("area_elements") or elements, to_local)
+            B.g.far = False
         except Exception as e:  # noqa
             import traceback
             print("[track] ajka landmark extras failed:", e)
             traceback.print_exc()
         try:
+            import trackcfg as TCf_
+            if TCf_.T.get("fuel_stations"):
+                import fuel as FU_
+                FU_.build(B, TCf_.T["fuel_stations"])          # the real fuel stations (v91)
+        except Exception as e:  # noqa
+            import traceback
+            print("[track] fuel stations failed:", e)
+            traceback.print_exc()
+        try:
             import towers as TW
             import trackcfg as TCt_
             tw_ = TW.collect(ctx.get("area_elements") or elements, to_local, TCt_.T.get("radio_towers") or ())
+            B.g.far = True
             TW.build(B, tw_)
+            B.g.far = False
         except Exception as e:  # noqa
             import traceback
             print("[track] radio towers failed:", e)
@@ -2083,7 +2054,9 @@ def build(ctx, elements, mly_feats=None):
     for k, c in enumerate(lm.get("castles", [])):
         X, Y = to_local(np.array([q[0] for q in c["ring"]]), np.array([q[1] for q in c["ring"]]))
         g = np.c_[gates[k][0], gates[k][1]] if k < len(gates) else None
+        B.g.far = True
         B.castle(np.c_[X, Y], g)
+        B.g.far = False
     B.village_signs()
     B.bus_stops(data["stops"], data["shelters"])
     B.priority_signs(major)
@@ -2224,6 +2197,14 @@ def materials(sign_names, mly_sign_keys=()):
         m[k] = ("%s_diff" % k, None)
     import carmodels as CMD
     for k in CMD.MATERIALS:                                    # the driver's own cars (carmodels.py)
+        m[k] = ("%s_diff" % k, None)
+    import bld as BDm
+    for k in BDm.MATERIALS:                                    # the buildings' atlas (bld.py)
+        m[k] = ("det_bld_diff" if k == "det_bld" else "det_bldlit_diff", None)
+    for k in ("red", "blue", "grey"):
+        m["det_clad_" + k] = ("det_clad_%s_diff" % k, "det_clad_nrm")
+    import fuel as FUm
+    for k in FUm.MATERIALS:                                    # the fuel stations (fuel.py)
         m[k] = ("%s_diff" % k, None)
     import fences as FNm
     for k in FNm.MATERIALS:                                    # cut-out fence panels (fences.py)

@@ -471,7 +471,9 @@ def power_lines(B, area_elements, to_local):
                 att.append(None)
                 continue
             a_, b_ = P[max(k - 1, 0)], P[min(k + 1, len(P) - 1)]
+            B.g.far = True
             att.append(pylon(B, P[k], math.atan2(b_[1] - a_[1], b_[0] - a_[0])))
+            B.g.far = False
             n_t += 1
         for k in range(len(P) - 1):
             if att[k] is None or att[k + 1] is None:
@@ -601,4 +603,6 @@ def build(B, elements, ways, area_elements, to_local, mly_local=(), cfg=None, op
     if area_elements:
         known = {e["id"] for e in elements if e["type"] == "way" and "building" in e.get("tags", {})}
         power_lines(B, area_elements, to_local)
+        B.g.far = True
         skyline(B, area_elements, known, to_local)
+        B.g.far = False

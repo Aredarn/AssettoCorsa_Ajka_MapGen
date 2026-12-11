@@ -130,7 +130,7 @@ START_LANE_M = 1.75      # grid slots alternate between +/- this lateral offset
 TRACK_TITLE = TC.T["title"]
 TRACK_DESC = TC.T["desc"] + TC.CREDITS + (TC.LIDAR_CREDIT if TC.T.get("dem_lidar") else "")
 
-EXPORT_FBX = True        # also export an FBX (for editing in KS Editor); the .kn5 below does not need it
+EXPORT_FBX = False       # also export an FBX (for editing in KS Editor); the .kn5 below does not need it
 WRITE_KN5 = True         # write the .kn5 directly and zip the track for Content Manager
 UA = "bakony-ac-track-script/1.0"
 # ====================================================================
@@ -181,6 +181,9 @@ def load_json(path):
 
 def _places_patch(data, name):
     """the OSM data as it is at the places the driver knows (places.py): applied to every OSM file the build reads"""
+    if TC.T.get("fuel_stations") and name.endswith(".json") and isinstance(data, dict) and "elements" in data:
+        import fuel as _FU                                  # the real fuel stations (fuel.py): forecourts and lanes
+        data = _FU.patch(data, name)
     if name not in ("loop_osm.json", "osm_area.json", "town_osm.json", "ms_buildings_area.json") or not data:
         return data
     import places as _PLp
@@ -1116,7 +1119,7 @@ def write_grass_fx(ac_dir, det_mats, with_landuse):
                     "COLOR = 255, 190, 120, 0.035\nCOLOR_OFF = 0\nCONDITION = NIGHT_SMOOTH\n"
                     "\n[MATERIAL_ADJUSTMENT_0]\nACTIVE = 1\nDESCRIPTION = lamp heads glow\nMATERIALS = det_lamp\n"
                     "KEY_0 = ksEmissive\nVALUE_0 = 255, 200, 140, 0.05\nVALUE_0_OFF = 0, 0, 0\nCONDITION = NIGHT_SMOOTH\n"
-                    "\n[MATERIAL_ADJUSTMENT_1]\nACTIVE = 1\nDESCRIPTION = lit house windows\nMATERIALS = det_window_lit\n"
+                    "\n[MATERIAL_ADJUSTMENT_1]\nACTIVE = 1\nDESCRIPTION = lit house windows\nMATERIALS = det_window_lit, det_bldlit\n"
                     "KEY_0 = ksEmissive\nVALUE_0 = 255, 176, 96, 0.014\nVALUE_0_OFF = 0, 0, 0\nCONDITION = NIGHT_SMOOTH\n"
                     "\n[MATERIAL_ADJUSTMENT_2]\nACTIVE = 1\nDESCRIPTION = traffic signal lamps\nMATERIALS = det_red_light\n"
                     "KEY_0 = ksEmissive\nVALUE_0 = 255, 30, 20, 0.02\nVALUE_0_OFF = 0, 0, 0\nCONDITION = NIGHT_SMOOTH\n"
@@ -3112,8 +3115,20 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
 
     def make_obj(name, V, F, uv_vertex=None, uv_loop=None, mat=None, smooth=False, mats=None, face_mat=None):
         me = bpy.data.meshes.new(name)
-        me.from_pydata(V.astype(np.float32).tolist(), [], F.tolist())
-        me.update()
+        V_, F_ = np.asarray(V, np.float32).reshape(-1, 3), np.asarray(F, np.int32)
+        if F_.ndim == 2 and len(F_):                         # (arrays, not Python lists: from_pydata took GBs)
+            nc_ = F_.shape[1]
+            me.vertices.add(len(V_))
+            me.vertices.foreach_set("co", V_.ravel())
+            me.loops.add(F_.size)
+            me.loops.foreach_set("vertex_index", F_.ravel())
+            me.polygons.add(len(F_))
+            me.polygons.foreach_set("loop_start", np.arange(0, F_.size, nc_, dtype=np.int32))
+            me.polygons.foreach_set("use_smooth", np.zeros(len(F_), bool))
+            me.update(calc_edges=True)
+        else:
+            me.from_pydata(V_.tolist(), [], F_.tolist())
+            me.update()
         if uv_vertex is not None or uv_loop is not None:
             uvl = me.uv_layers.new(name="UVMap")
             arr = uv_loop if uv_loop is not None else uv_vertex[F.ravel()]
@@ -3134,7 +3149,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         ob = bpy.data.objects.new(name, me)
         scene.collection.objects.link(ob)
         if uv_vertex is not None:
-            kn5_records.append(dict(name=name, V=np.asarray(V, dtype=np.float64), F=np.asarray(F, dtype=np.int64),
+            kn5_records.append(dict(name=name, V=np.asarray(V, dtype=np.float64), F=np.asarray(F, dtype=np.int32),
                                     UV=np.asarray(uv_vertex, dtype=np.float64),
                                     mats=[mm.name for mm in ([mat] if mat else (mats or []))], face_mat=face_mat))
         return ob
@@ -3507,6 +3522,8 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                     if value and ll:
                         mly_feats.append((value, ll[0], ll[1]))
             parts, extra_trees, notes, (sign_names, mly_keys) = detail_build.build(ctx, elements, mly_feats)
+            import gc as _gc
+            _gc.collect()
             detail_textures.make_all(sign_names)
             det_mats = detail_build.materials(sign_names, mly_keys)
             bl_det = {}
@@ -3567,7 +3584,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 else:
                     kk = prt["mat"][4:]
                     n_vis[kk] = n_vis.get(kk, 0) + 1
-                    nm_obj = "DET_%s_%03d" % (kk.upper(), n_vis[kk])
+                    nm_obj = ("DETF_%s_%03d" if prt["group"] == "far" else "DET_%s_%03d") % (kk.upper(), n_vis[kk])
                 # roundabout mouths on the loop road carry on its own (lined) materials
                 mt_ = bl_det.get(prt["mat"]) or {"road_asphalt": mat_road, "road_asphalt_b": mat_road_b,
                                                  "road_asphalt_r": mat_road_r}.get(prt["mat"]) or bl_det["det_asphalt"]
@@ -4005,6 +4022,14 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             keep_t, pz = keep_t[op_], pz[op_]
             if extra_trees:
                 extra_trees = [t_ for t_, b_ in zip(extra_trees, ~_TG.in_clearing(np.array([t_[:2] for t_ in extra_trees], float), 0.0)) if b_]
+        if TC.T.get("fuel_stations"):                         # nothing grows on the fuel stations' forecourts
+            import fuel as _FU
+            op_ = ~_FU.clear_mask(cx_[keep_t], cy_[keep_t])
+            log("fuel stations: %d trees / bushes off the forecourts" % int((~op_).sum()))
+            keep_t, pz = keep_t[op_], pz[op_]
+            if extra_trees:
+                ke_ = ~_FU.clear_mask([t_[0] for t_ in extra_trees], [t_[1] for t_ in extra_trees])
+                extra_trees = [t_ for t_, b_ in zip(extra_trees, ke_) if b_]
         try:
             import places as _PLt
             if _PLt.STATE:                                   # the meadow at Szent Istvan u. 59, the yard of Kele u. 15
@@ -4475,6 +4500,12 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
     blend = os.path.join(OUT_DIR, OUT_NAME + ".blend")
     bpy.ops.wm.save_as_mainfile(filepath=blend)
     log("saved", blend)
+    if not export_fbx:                                       # the .kn5 is written from kn5_records: free the scene
+        exp_objs.clear()
+        bpy.data.batch_remove(list(bpy.data.objects))
+        bpy.data.batch_remove(list(bpy.data.meshes))
+        import gc as _gc2
+        _gc2.collect()
     ac_dir = os.path.join(OUT_DIR, "ac_track")
     loop_area = 0.5 * float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))      # x east, y north: >0 = anticlockwise
     write_track_files(ac_dir, OUT_NAME, length, "anticlockwise" if loop_area > 0 else "clockwise")
