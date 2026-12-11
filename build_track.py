@@ -436,7 +436,7 @@ def clip_to_seam(records, seam, to_m, ox, oy, log=print):
     out, n_cut, n_drop = [], 0, 0
     for r in records:
         V, F = r["V"], r["F"]
-        if len(F) == 0:
+        if len(F) == 0 or str(r.get("name", "")).startswith("TERRAIN_FAR"):     # (the hills on the horizon: one region has them)
             out.append(r)
             continue
         C = V[F].mean(axis=1)
@@ -2299,6 +2299,8 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 log("underpasses skipped:", e)
             try:
                 import bridges_auto as _BA
+                import dual as _DU
+                tp0_, tp1_ = _DU.pins(S_st, tp0_, tp1_, log=log)      # (dual carriageways: both sides at one height)
                 tp0_, tp1_ = _BA.pins(S_st, tp0_ | pins_[0], np.where(tp0_, tp1_, pins_[1]), rail=det_prep.get("railway"),
                                       near_loop=lambda P_: nearest_many(kd, np.asarray(P_, float)), hw=hw, log=log)
             except Exception as e:  # noqa
@@ -3308,60 +3310,115 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             lo_g, la_g = to_ll.transform(GX_.ravel() + ox, GY_.ravel() + oy)
             Zb_ = np.asarray(dem_bd.sample(np.asarray(lo_g), np.asarray(la_g)), float) - base
             Pb_ = np.c_[GX_.ravel(), GY_.ravel()]
-            # distance to the built terrain (a sample of its points)
-            sub_ = Vt[::7, :2]
-            kd_bd = kdtree.KDTree(len(sub_))
-            for k_, (a_, b_) in enumerate(sub_):
-                kd_bd.insert((float(a_), float(b_), 0.0), k_)
-            kd_bd.balance()
-            _, dmain_ = nearest_many(kd_bd, Pb_)
-            # merged map: the other regions' built terrain counts as built here too (trackcfg "backdrop_cut":
-            # their cache, terrain radius round the route / corridor lines, their round village areas)
-            for bc_ in TC.T.get("backdrop_cut") or ():
-                try:
-                    cd_ = os.path.join(CACHE_DIR, bc_["cache"])
-                    pts_, rad_ = [], []
-                    lines_bc = [np.asarray(load_json(os.path.join(cd_, "route.json")), float)[:, :2]]
-                    circ_bc = []
-                    for fn_ in bc_.get("areas") or ():
-                        d_ = load_json(os.path.join(cd_, fn_)) or {}
-                        lines_bc += [np.asarray(l_, float) for l_ in d_.get("lines") or () if len(l_) >= 2]
-                        circ_bc += [tuple(c_) for c_ in d_.get("circles") or ()]
-                    for l_ in lines_bc:
-                        a_, b_ = to_m.transform(l_[:, 0], l_[:, 1])
-                        P_ = np.c_[np.asarray(a_) - ox, np.asarray(b_) - oy]
-                        sg_ = np.r_[0, np.cumsum(np.hypot(*np.diff(P_, axis=0).T))]
-                        ss_ = np.arange(0, sg_[-1] + 1e-6, 40.0)
-                        pts_.append(np.c_[np.interp(ss_, sg_, P_[:, 0]), np.interp(ss_, sg_, P_[:, 1])])
-                        rad_.append(np.full(len(ss_), float(bc_.get("radius", 500.0))))
-                    for lo_, la_, r_ in circ_bc:
-                        a_, b_ = to_m.transform(lo_, la_)
-                        pts_.append(np.array([[a_ - ox, b_ - oy]]))
-                        rad_.append(np.array([float(r_) + 250.0]))
-                    pts_, rad_ = np.vstack(pts_), np.concatenate(rad_)
-                    kd_bc = kdtree.KDTree(len(pts_))
-                    for k_, (a_, b_) in enumerate(pts_):
-                        kd_bc.insert((float(a_), float(b_), 0.0), k_)
-                    kd_bc.balance()
-                    ib_c, db_c = nearest_many(kd_bc, Pb_)
-                    dmain_ = np.minimum(dmain_, np.maximum(db_c - rad_[np.asarray(ib_c, int)], 0.0))
-                    log("backdrop: cut round region %s (%d points)" % (bc_["cache"], len(pts_)))
-                except Exception as e:  # noqa
-                    log("backdrop cut %s skipped: %s" % (bc_.get("cache"), e))
-            Zb_ = Zb_ - 10.0 * np.clip(1.0 - (dmain_ - 120.0) / 500.0, 0.0, 1.0)     # under the built terrain's edge
-            inside_ = dmain_ < 120.0
-            outr_ = np.hypot(Pb_[:, 0] - cx_bd, Pb_[:, 1] - cy_bd) > R_bd
+            # covered: ground of this region, or another region's built ground (trackcfg "backdrop_cut": cell masks of it)
+            from mathutils.bvhtree import BVHTree as _BVHb
+            bvh_bd = _BVHb.FromPolygons(Vt.tolist(), tri.tolist(), all_triangles=True)
+            top_bd = float(Vt[:, 2].max()) + 50.0
             nx_, ny_ = len(gx_bd), len(gy_bd)
+
+            def cover_bd(Q_):
+                """(on built ground, the height of this region's)"""
+                z_ = np.full(len(Q_), np.nan)
+                k_ = ((Q_ > Vt[:, :2].min(0)) & (Q_ < Vt[:, :2].max(0))).all(1)
+                if TC.T.get("seam"):                         # (what the seam cuts off is no ground of this region)
+                    sm_ = TC.T["seam"]
+                    xs_ = float(to_m.transform(sm_["lon"], (sm_["lat_from"] + sm_["lat_to"]) / 2)[0]) - ox
+                    y0_, y1_ = (float(to_m.transform(sm_["lon"], sm_[q_])[1]) - oy for q_ in ("lat_from", "lat_to"))
+                    k_ &= ~((Q_[:, 1] >= y0_) & (Q_[:, 1] <= y1_) & ((Q_[:, 0] > xs_) if sm_.get("keep", "west") == "west" else (Q_[:, 0] < xs_)))
+                for j_ in np.nonzero(k_)[0]:
+                    h_ = bvh_bd.ray_cast((float(Q_[j_, 0]), float(Q_[j_, 1]), top_bd), (0.0, 0.0, -1.0))[0]
+                    if h_ is not None:
+                        z_[j_] = h_[2]
+                c_ = ~np.isnan(z_)
+                for bm_, bx_, by_, bc2_, bz_ in masks_bd:
+                    i_ = np.floor((Q_ - (bx_, by_)) / bc2_).astype(int)
+                    o_ = (i_ >= 0).all(1) & (i_[:, 0] < bm_.shape[1]) & (i_[:, 1] < bm_.shape[0])
+                    c_[o_] |= bm_[i_[o_, 1], i_[o_, 0]]
+                    if bz_ is not None:
+                        z_[o_] = np.fmin(z_[o_], bz_[i_[o_, 1], i_[o_, 0]])
+                return c_, z_
+            masks_bd = []
+            for bc_ in TC.T.get("backdrop_cut") or ():
+                zc_f = os.path.join(HERE, bc_)
+                if not os.path.exists(zc_f):
+                    log("backdrop cut %s missing" % bc_)
+                    continue
+                zc_ = np.load(zc_f)
+                masks_bd.append((zc_["mask"], float(zc_["x0"]), float(zc_["y0"]), float(zc_["cell"]), zc_["z"] if "z" in zc_ else None))
+            inside_, _ = cover_bd(Pb_)
+            near_ = inside_.reshape(ny_, nx_).copy()
+            for _ in range(2):                       # (two cells beyond the edge of the built terrain)
+                p_ = np.pad(near_, 1)
+                near_ = p_[1:-1, 1:-1] | p_[:-2, 1:-1] | p_[2:, 1:-1] | p_[1:-1, :-2] | p_[1:-1, 2:]
+            outr_ = np.hypot(Pb_[:, 0] - cx_bd, Pb_[:, 1] - cy_bd) > R_bd
             ii_ = np.arange(nx_ * ny_).reshape(ny_, nx_)
-            q0, q1, q2, q3 = ii_[:-1, :-1].ravel(), ii_[:-1, 1:].ravel(), ii_[1:, 1:].ravel(), ii_[1:, :-1].ravel()
+            # the cells by the built terrain in 30 m pieces: those that lie on it are left out, whatever the coarse
+            # ground says there (in one 180 m piece a hill beyond the edge covered the valley with its road and trees)
+            K_ = 6
+            cellq_ = near_[:-1, :-1] | near_[:-1, 1:] | near_[1:, 1:] | near_[1:, :-1]
+            cj_, ci2_ = np.nonzero(cellq_)
+            f_ = np.arange(K_ + 1)
+            uq_, fi_ = np.unique(((cj_[:, None, None] * K_ + f_[:, None]) * (nx_ * K_ + 1) + ci2_[:, None, None] * K_ + f_[None, :]).ravel(), return_inverse=True)
+            fi_ = fi_.reshape(len(cj_), K_ + 1, K_ + 1)
+            fj_, fx_ = uq_ // (nx_ * K_ + 1), uq_ % (nx_ * K_ + 1)
+            Pf_ = np.c_[gx_bd[0] + fx_ * st_bd / K_, gy_bd[0] + fj_ * st_bd / K_]
+            cf_, zf_own = cover_bd(Pf_)
+            Zg_ = Zb_.reshape(ny_, nx_)
+            jj_, xx_ = np.minimum(fj_ // K_, ny_ - 2), np.minimum(fx_ // K_, nx_ - 2)
+            v_, u_ = fj_ / K_ - jj_, fx_ / K_ - xx_
+            Zf_ = (Zg_[jj_, xx_] * (1 - u_) + Zg_[jj_, xx_ + 1] * u_) * (1 - v_) + (Zg_[jj_ + 1, xx_] * (1 - u_) + Zg_[jj_ + 1, xx_ + 1] * u_) * v_
+            # a point on the ground between covered ones counts as covered too (the gap a road leaves)
+            fm_ = np.zeros((ny_ * K_ + 3, nx_ * K_ + 3), bool)
+            fm_[fj_ + 1, fx_ + 1] = cf_
+            cn_ = fm_.copy()
+            for _ in range(2):
+                n4_ = cn_[:-2, 1:-1].astype(int) + cn_[2:, 1:-1] + cn_[1:-1, :-2] + cn_[1:-1, 2:]
+                cn_[1:-1, 1:-1] |= n4_ >= 3
+            cf_ = cn_[fj_ + 1, fx_ + 1]
+            # the built ground's height runs out into the coarse one over 240 m: no gap under its edge, no step
+            df_ = np.full(fm_.shape, np.nan)
+            df_[fj_ + 1, fx_ + 1] = np.where(cf_, zf_own - 0.8 - Zf_, np.nan)
+            wf_ = np.where(np.isnan(df_), 0.0, 1.0)
+            df_ = np.nan_to_num(df_)
+            for pn_ in range(8):
+                k1_, kn_ = (wf_ > 0).astype(float), np.zeros(wf_.shape)
+                s1_ = np.zeros(wf_.shape)
+                for ay_, ax_ in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+                    s1_ += np.roll(df_ * k1_, (ay_, ax_), (0, 1))
+                    kn_ += np.roll(k1_, (ay_, ax_), (0, 1))
+                nw_ = (k1_ == 0) & (kn_ > 0)
+                df_[nw_] = s1_[nw_] / kn_[nw_]
+                q_ = 1.0 - (pn_ + 1) / 9.0
+                wf_[nw_] = q_ * q_ * (3 - 2 * q_)
+            ce_ = np.pad(cellq_, 1)                          # (on the rim of the fine pieces: the coarse ground's height)
+            rim_ = np.zeros(len(fj_), bool)
+            for aj_, ax_ in ((0, 0), (0, -1), (-1, 0), (-1, -1)):
+                cj2_ = np.where(fj_ % K_ == 0, fj_ // K_ + aj_, fj_ // K_)
+                cx2_ = np.where(fx_ % K_ == 0, fx_ // K_ + ax_, fx_ // K_)
+                rim_ |= ~ce_[np.clip(cj2_ + 1, 0, ce_.shape[0] - 1), np.clip(cx2_ + 1, 0, ce_.shape[1] - 1)]
+            Zf_ = Zf_ + np.where(rim_, 0.0, (df_ * wf_)[fj_ + 1, fx_ + 1])
+            del bvh_bd
+            n0_ = len(Pb_)
+            Pb_ = np.vstack([Pb_, Pf_])
+            Zb_ = np.r_[Zb_, Zf_]
+            a0_, a1_, a2_, a3_ = (fi_[:, :-1, :-1].ravel(), fi_[:, :-1, 1:].ravel(), fi_[:, 1:, 1:].ravel(), fi_[:, 1:, :-1].ravel())
+            # out: a piece that has two or more of its corners on the built ground; its neighbours reach under the edge
+            kp_ = cf_[a0_].astype(int) + cf_[a1_] + cf_[a2_] + cf_[a3_] <= 2
+            a0_, a1_, a2_, a3_ = a0_[kp_] + n0_, a1_[kp_] + n0_, a2_[kp_] + n0_, a3_[kp_] + n0_
+            Ff_ = np.r_[np.c_[a0_, a1_, a2_], np.c_[a0_, a2_, a3_]]
+            log("backdrop: %d of %d pieces by the built terrain kept" % (int(kp_.sum()), len(kp_)))
+            kc_ = ~cellq_.ravel()
+            q0, q1, q2, q3 = ii_[:-1, :-1].ravel()[kc_], ii_[:-1, 1:].ravel()[kc_], ii_[1:, 1:].ravel()[kc_], ii_[1:, :-1].ravel()[kc_]
             Fb_ = np.r_[np.c_[q0, q1, q2], np.c_[q0, q2, q3]]
-            drop_ = inside_[Fb_].all(1) | outr_[Fb_].any(1)
-            Fb_ = Fb_[~drop_]
+            Fb_ = Fb_[~outr_[Fb_].any(1)]
+            nc_ = len(Fb_)
+            Fb_ = np.r_[Fb_, Ff_]
             # forest on the hills and steep ground, fields on the plains
             zc_ = Zb_[Fb_].mean(1)
             sl_ = (Zb_[Fb_].max(1) - Zb_[Fb_].min(1)) / st_bd
-            zmed_ = float(np.median(Zb_))
-            cls_bd = np.where((zc_ > zmed_ + 35.0) | (sl_ > 0.08), 1, 0)
+            sl_[nc_:] = np.minimum(sl_[nc_:] * K_, 0.07)              # (the small pieces by the edge: their sunk side is no slope)
+            zmed_ = float(np.median(Zb_[:n0_]))
+            cls_bd = np.where((zc_ > zmed_ + 35.0) | (sl_ > 0.08), 3, 0)      # (3: canopy; the forest floor is near black)
             Vb_ = np.c_[Pb_, Zb_]
             cell_bd = np.floor(Vb_[Fb_].mean(1)[:, :2] / 8000.0).astype(np.int64)
             kb_, ib_ = np.unique(cell_bd, axis=0, return_inverse=True)
@@ -3373,7 +3430,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 exp_objs.append(make_obj("TERRAIN_FAR_%03d" % ci_, V_, loc_.reshape(-1, 3), uv_vertex=V_[:, :2] / TEX_TERRAIN,
                                          mats=terrain_mats, face_mat=cls_bd[part_], smooth=True))
             log("backdrop: %.0f km of hills round the map, %d triangles in %d chunk(s) (forest on %.0f %%)" % (
-                R_bd / 1000, len(Fb_), len(kb_), 100 * float(cls_bd.mean())))
+                R_bd / 1000, len(Fb_), len(kb_), 100 * float((cls_bd > 0).mean())))
         except Exception as e:  # noqa
             import traceback
             log("backdrop skipped:", e)
@@ -4005,6 +4062,15 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 fe_ = _BA.deck_dist(S_st, np.array([t_[:2] for t_ in extra_trees], float))[0]
                 extra_trees = [t_ for t_, f_ in zip(extra_trees, fe_) if f_ > 3.0]
             log("open streets: %d trees / bushes kept off the streets" % (n0_ - len(extra_trees)))
+        if extra_trees:
+            # only where this region has ground of its own (off its edge they took the loop road's height: woods hanging
+            # in the sky at Band, v89)
+            def own_(a_, b_):
+                return bvh_ground.ray_cast((a_, b_, gz_top), (0.0, 0.0, -1.0))[0] is not None or \
+                    (st_idx is not None and st_idx.edge_dist(a_, b_) < 25.0 and kd.find((a_, b_, 0.0))[2] < 60.0)
+            n0_ = len(extra_trees)
+            extra_trees = [t_ for t_ in extra_trees if own_(float(t_[0]), float(t_[1]))]
+            log("trees: %d of %d extra ones stood off this region's ground, left out" % (n0_ - len(extra_trees), n0_))
         if extra_trees:
             et = np.array([t_[:3] for t_ in extra_trees], dtype=float)
             et_key = [t_[3] if len(t_) > 3 else None for t_ in extra_trees]

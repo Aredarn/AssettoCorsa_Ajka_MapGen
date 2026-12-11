@@ -354,6 +354,8 @@ def junction_lines(B, X, stop_nodes):
             pm = w["P"][m]
             t_in = w["P"][end] - pm
             t_in /= max(np.linalg.norm(t_in), 1e-9)
+            if w.get("oneway") and any(v_.get("dual") and np.hypot(*(np.asarray(v_["P"]) - w["P"][end]).T).min() < 9.0 for v_ in S["ways"]):
+                continue                                   # a slip road merging into a dual carriageway
             right = np.array([t_in[1], -t_in[0]])
             half = w["w"] / 2
             z = X.zf(g0 + m)
