@@ -508,7 +508,7 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
         if len(P) < 2:
             continue
         w, prio = (CYCLE_W, 0) if cls == "cycleway" else (_width(t, cls), CLASS[cls][1])
-        if displace is not None and e["id"] not in touge_ids:
+        if displace is not None and e["id"] not in touge_ids and not t.get("bakony:fuel"):
             # onto the asphalt of the aerial photo; the loop road keeps its own line, so the shift fades out near it
             _, dl0 = near_loop(P)
             fade = np.clip((np.asarray(dl0, float) - hw - 6.0) / 20.0, 0.0, 1.0)

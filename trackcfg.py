@@ -295,5 +295,7 @@ TRACKS = {
 if NAME not in TRACKS:
     raise SystemExit("unknown TRACK %r (have: %s)" % (NAME, ", ".join(TRACKS)))
 T = TRACKS[NAME]
+if NAME in ("ajka", "bakony2", "ajka_ext"):          # v91: the real fuel stations of this region (fuel.py)
+    T["fuel_stations"] = NAME
 CACHE = os.path.join(HERE, "cache" if NAME == "bakony" else "cache_" + NAME)
 OUT = os.path.join(HERE, "out" if NAME == "bakony" else "out_" + NAME)

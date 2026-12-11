@@ -173,7 +173,9 @@ class KN5Writer:
         self.textures = {}                  # name -> dds bytes
         self.materials = []                 # dicts
         self.mat_index = {}
-        self.nodes = []                     # serialized child nodes (bytes)
+        import tempfile
+        self.nodes = tempfile.TemporaryFile(dir=os.path.dirname(os.path.abspath(__file__)))   # serialized child nodes
+        self.n_nodes = 0
         self.stats = {"meshes": 0, "dummies": 0, "verts": 0, "tris": 0}
 
     def add_texture(self, name, dds_bytes):
@@ -190,7 +192,8 @@ class KN5Writer:
     def add_dummy(self, name, matrix_rows):
         """matrix_rows: 4x4 row-vector matrix in AC space (rows: X axis, Y axis, Z axis, translation)"""
         flat = [float(v) for row in matrix_rows for v in row]
-        self.nodes.append(struct.pack("<i", 1) + _s(name) + struct.pack("<iB", 0, 1) + struct.pack("<16f", *flat))
+        self.n_nodes += 1
+        self.nodes.write(struct.pack("<i", 1) + _s(name) + struct.pack("<iB", 0, 1) + struct.pack("<16f", *flat))
         self.stats["dummies"] += 1
 
     def add_mesh(self, name, V, N, UV, T, F, material, cast_shadow=0, transparent=0, renderable=1, lod=(0.0, 0.0)):
@@ -212,7 +215,8 @@ class KN5Writer:
         out.write(struct.pack("<i", self.mat_index[material]))
         out.write(struct.pack("<i2f3ff", 0, lod[0], lod[1], float(c[0]), float(c[1]), float(c[2]), r))
         out.write(struct.pack("<B", renderable))
-        self.nodes.append(out.getvalue())
+        self.n_nodes += 1
+        self.nodes.write(out.getvalue())
         self.stats["meshes"] += 1
         self.stats["verts"] += n
         self.stats["tris"] += len(F)
@@ -234,10 +238,12 @@ class KN5Writer:
                 for i, (slot, tex) in enumerate(m["slots"]):
                     f.write(_s(slot) + struct.pack("<i", i) + _s(tex))
             # root dummy with identity matrix, every other node is its child
-            f.write(struct.pack("<i", 1) + _s(self.root_name) + struct.pack("<iB", len(self.nodes), 1))
+            f.write(struct.pack("<i", 1) + _s(self.root_name) + struct.pack("<iB", self.n_nodes, 1))
             f.write(struct.pack("<16f", 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1))
-            for nd in self.nodes:
-                f.write(nd)
+            import shutil
+            self.nodes.seek(0)
+            shutil.copyfileobj(self.nodes, f, 1 << 22)
+            self.nodes.close()
         return os.path.getsize(path)
 
 

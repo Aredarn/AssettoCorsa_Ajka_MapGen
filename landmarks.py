@@ -601,7 +601,7 @@ def build_extras(B, elements, to_local, extra_cross=()):
                     a = surface(B, P[:-1], "det_asphalt", lift=0.05, group="road")
                 n_lot += 1
                 area_lot += a
-                if t.get("amenity") == "fuel" and "building" not in t:
+                if t.get("amenity") == "fuel" and "building" not in t and not t.get("bakony:fuel"):
                     # a station mapped only as its forecourt (Ajka OMV): canopy, pumps and pylon on it
                     c = P[:-1].mean(0)
                     if not any(np.hypot(*(c - q)) < 40 for q in fuel_done):

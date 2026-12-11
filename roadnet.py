@@ -1700,6 +1700,8 @@ def road_cells(S):
     P = np.vstack([V, cen])
     P = P[field_at(S, P[:, :2]) < -0.8]          # 1 m cells: none reaching out to the footpaths
     for lt in S.get("lots") or ():               # (cars, lamps and trolley shelters stand on a car park)
+        if lt["tags"].get("bakony:fuel"):        # ... but nothing on a fuel station's forecourt (its own: fuel.py)
+            continue
         x0, y0 = lt["P"].min(0) - 1.0
         x1, y1 = lt["P"].max(0) + 1.0
         k = np.nonzero((P[:, 0] > x0) & (P[:, 0] < x1) & (P[:, 1] > y0) & (P[:, 1] < y1))[0]
@@ -1779,6 +1781,10 @@ def find_lots(S, elements, to_local, L, log=print):
                 continue
             if poly_sdf(P[:, 0], P[:, 1], lt["P"]).min() < 0.5 or poly_sdf(*lt["P"].T, P).min() < 0.5:
                 lt["bld"].append(P)
+    for lt in out:                                           # the planted islands on a fuel station's forecourt
+        if lt["tags"].get("bakony:fuel"):
+            import fuel as FU
+            lt["bld"] += FU.holes(lt["id"])
     S["lots"] = out
     S["lot_ids"] = {lt["id"] for lt in out}
     log("car parks: %d (%.1f ha) as one surface with the streets" % (len(out), sum(lt["area"] for lt in out) / 1e4))
