@@ -369,6 +369,10 @@ def pins(S, mask, z, rail=None, near_loop=None, hw=4.0, log=print):
     for k, d in enumerate(decks):
         if not d.get("auto") or k in done:
             continue
+        if d.get("z_fixed") is not None:               # a deck of a dual carriageway: on that road's own height line
+            zd[k] = {q: float(v) for q, v in enumerate(d["z_fixed"])}
+            done.add(k)
+            continue
         seq = _line(pcs, E, ixd[k], REACH)
         P, ref, s = samples(seq)
         ks = [pcs[j][1] for j, _ in seq if pcs[j][0] == "d" and decks[pcs[j][1]].get("auto")]

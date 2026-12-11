@@ -226,7 +226,7 @@ TRACKS = {
                                balconies=True),
                     access=dict(way=173682869, aisle=993136330, lot=173682868, front=7.5, garages=14,
                                 next_block=173682959),
-                    houses=[dict(osm=1173411574, name="15"), dict(ms=-1002327, name="15/A", small=True, parking=2)],
+                    houses=[dict(osm=1173411574, name="15"), dict(ms_at=(47.0980, 17.57442), name="15/A", small=True, parking=2)],
                     yard=("15", "15/A"),
                     # Ajka centre (the driver, Street View): the ten-storey towers D1, Y, Q, V1 (ground + 10), the
                     # five-storey row along Fo ut from M1 to P (ground + 5), the post office (D3)
@@ -254,8 +254,7 @@ TRACKS = {
         # the hills on the horizon (Somlo to the west, the Kab-hegy to the south-east): a coarse backdrop this far out
         backdrop_km=26.0,
         # merged map: no backdrop hills where the Bakony region has its own terrain (route + villages + Harskut road)
-        backdrop_cut=[dict(cache="../cache_bakony2", areas=["bakony_villages.json", "harskut_corridor.json"], radius=500.0),
-                      dict(cache="../cache_ajka_ext", areas=["south_ring_corridor.json"], radius=400.0)],
+        backdrop_cut=("cache_shared/ground_bakony2.npz", "cache_shared/ground_ajka_ext.npz"),
         # merged map v88: the cells this terrain covers (cache_ajka/terrain_footprint.npz) - the ajka_ext region
         # drops what it built on them, so Ajka keeps Ajka, Padragkut, Urkut, Kislod and Varoslod as they were
         footprint_out=True,
@@ -270,7 +269,7 @@ TRACKS = {
                       (47.092, 17.5333333, 40.0)],    # the end of Tosok towards Kolontar, left (the driver's point)
         # at the Bodé roundabout (the driver: Coop Kft, the bread factory, the timber yard): the halls OSM lacks
         # Microsoft footprints under the landmarks built here (ajka_landmarks.TRACED: the Coop hall)
-        drop_buildings=(-1002385,),
+        drop_buildings_at=((47.09377, 17.56271),),      # (the Microsoft ids move with every download)
         extra_buildings=[dict(name="Bode, kenyergyar", building="industrial", levels=2,     # A: the bread factory
                               poly=[(47.0941041, 17.564904), (47.0942502, 17.5655401), (47.0939241, 17.5656627),
                                     (47.0937859, 17.5650381)]),

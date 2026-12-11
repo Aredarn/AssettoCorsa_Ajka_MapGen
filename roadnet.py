@@ -1658,6 +1658,11 @@ def _footpath_band(B, S, net, key, main, mat, tile):
     hw_of = np.array([w["w"] / 2 for w in ways] + [0.0])
     ok &= np.hypot(*(cen - C).T) - hw_of[own] < 5.0          # beside its street, not round the far side of a car park
     ok &= np.array([B.nearest(float(a), float(b))[1] > B.hw + 2.5 for a, b in cen])
+    dl_ = np.array([bool(w.get("dual")) for w in ways] + [False])
+    if dl_.any():
+        import dual as DU
+        da_, sp_ = DU.across(cen)
+        ok &= ~(dl_[np.where(own >= 0, own, len(ways))] & (da_ < sp_ / 2 + 1.0))
     if S.get("rbs"):
         ok &= ~RB.in_outline(S, cen, margin=1.5)
         for rb in S["rbs"]:

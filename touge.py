@@ -688,10 +688,11 @@ def dress(B, S):
     B.notes["touge_delineators"] = n_del
 
 
-def _rail(B, S, P, out):
+def _rail(B, S, P, out, z=None):
     """W-beam along P, the road on the side opposite to `out`; collidable"""
     g = B.g
-    z = np.array([max(B.ground(*p), B.ground(*(p - o * 0.4))) for p, o in zip(P, out)])
+    if z is None:                                          # (z: the road's own heights)
+        z = np.array([max(B.ground(*p), B.ground(*(p - o * 0.4))) for p, o in zip(P, out)])
     ker = np.array([.25, .5, .25])
     zs = np.convolve(np.r_[z[0], z, z[-1]], ker, mode="valid")
     prof = ((0.00, 0.45), (-0.07, 0.53), (0.0, 0.60), (-0.07, 0.68), (0.0, 0.76))

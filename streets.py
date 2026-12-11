@@ -569,6 +569,8 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
         log("open streets: %d cycle paths beside a carriageway (%.1f km) kept off the road surface" % (
             len(side), sum(float(np.hypot(*np.diff(s["P"], axis=0).T).sum()) for s in side) / 1000))
     _smooth_lines(ways)
+    import dual as DU_
+    DU_.apply(ways, log=log)                           # dual carriageways: both sides on one smooth axis
     ways, da_ = BA_.split(ways, log=log)               # bridges over roads / rails: decks of their own
     deck_ways += da_
     log("bridges: %d decks from OSM (%s)" % (len(da_), ", ".join("%s over %s" % ("+".join(map(str, d_["ids"])), "/".join(d_["over"])) for d_ in da_)))
@@ -1935,6 +1937,20 @@ def paint(B, S, near_loop, dash=3.0, gap=6.0):
                     import touge as TG
                     solid |= np.abs(np.interp(s, L, TG.curvature(P))) > 1 / 70.0
                 ok &= solid | ((s % (dash_ + gap_)) < dash_)
+            if w.get("dual"):                                # both sides of one road: where they still run in one another
+                import dual as DU_
+                da_, sp_ = DU_.across(Q)
+                if inner:
+                    ok = (near_loop(Q)[1] > B.hw + 1.5) & ((s % (dash_ + gap_)) < dash_) & (sp_ > 5.0)
+                else:
+                    t_0 = np.gradient(C, axis=0)
+                    in_ = (t_0[:, 0] * nrm[:, 1] - t_0[:, 1] * nrm[:, 0]) * off > 0      # the left one: the median's side
+                    ok = np.where(in_, (sp_ - w["w"] > 0.4) & (near_loop(Q)[1] > B.hw + 1.5), ok)
+                    one = in_ & (sp_ - w["w"] <= 0.4)        # there the two inner edge lines are one line down the middle
+                    if one.any() and DU_.side(w["id"]) < 0:
+                        c_, _ = DU_.axis(Q)
+                        Q = np.where(one[:, None], c_, Q)
+                        ok = ok | one
             if NETp is not None:
                 ok &= ~JN_.on_zebra(S, Q)
             if ok.sum() < 2:
@@ -2237,8 +2253,11 @@ def in_median(S, Q, margin=0.3):
 def median_rails(B, S):
     """a double-sided W-beam guardrail down the middle of each median strip"""
     import touge as TG
-    n_m = 0.0
+    import dual as DU
+    n_m, mine = DU.rails(B, S, TG._rail)                   # (the long dual roads: straight down their axis)
     for M, g in medians(S):
+        if mine(M[len(M) // 2]):
+            continue
         L = np.r_[0, np.cumsum(np.hypot(*np.diff(M, axis=0).T))]
         if L[-1] < 20.0:
             continue
@@ -2256,6 +2275,7 @@ def country_guardrails(B, S, r_max=130.0, drop_min=1.6, min_len=24.0):
     the driver v80): the outside of the sharper bends (radius < r_max m) and where the ground falls away beside the
     road (an embankment more than drop_min m high within 4 m of the edge)"""
     import touge as TG
+    import dual as DU
     n_m = 0.0
     for w in S["ways"]:
         if not w.get("rural") or w["cls"] not in ("primary", "secondary", "tertiary", "unclassified") or len(w["P"]) < 6:
@@ -2284,6 +2304,11 @@ def country_guardrails(B, S, r_max=130.0, drop_min=1.6, min_len=24.0):
             outer = (-side * curv) > (1.0 / r_max)              # the outside of the bend is this side
             bank = (zr - zf) > drop_min
             want = outer | bank
+            if w.get("dual"):                                   # one long rail, not a dozen short ones
+                h_ = np.nonzero(want)[0]
+                for a_, b_ in zip(h_[:-1], h_[1:]):
+                    if b_ - a_ < 30:
+                        want[a_:b_] = True
             # runs, grown 8 m at both ends, at least min_len
             i = 0
             while i < len(want):
@@ -2297,6 +2322,10 @@ def country_guardrails(B, S, r_max=130.0, drop_min=1.6, min_len=24.0):
                 if (b - a) * 2.0 >= min_len:
                     Q = edge[a:b + 1]
                     clear = np.array([B.sidx.edge_dist(float(q[0]), float(q[1])) > 0.5 for q in Q])
+                    zq = None
+                    if w.get("dual"):                           # its own guardrail stands in the median; the road's height
+                        clear &= ~in_median(S, Q)
+                        zq = DU.road_z(B, Q)
                     u = 0                                       # broken where a side road joins
                     while u < len(Q):
                         if not clear[u]:
@@ -2306,7 +2335,8 @@ def country_guardrails(B, S, r_max=130.0, drop_min=1.6, min_len=24.0):
                         while v + 1 < len(Q) and clear[v + 1]:
                             v += 1
                         if (v - u) * 2.0 >= 12.0:
-                            n_m += TG._rail(B, S, Q[u:v + 1], nrm[a + u:a + v + 1] * side)
+                            n_m += TG._rail(B, S, Q[u:v + 1], nrm[a + u:a + v + 1] * side,
+                                            None if zq is None else zq[u:v + 1])
                         u = v + 1
                 i = j + 1
     B.notes["country_guardrail_m"] = int(n_m)
@@ -2357,14 +2387,17 @@ def survey_guardrails(B, S, segs):
     cache_ajka/mly_open_guardrails_visual.json, session mly-objektumok): [(a (x, y), b (x, y), side 'bal'/'jobb')],
     side as seen travelling from a to b. A rail already in a dual road's median is not doubled."""
     import touge as TG
+    import dual as DU
     n_m, n_s = 0.0, 0
     for a, b, side in segs:
         r = _walk_street(B, S, np.asarray(a, float), np.asarray(b, float))
         if r is None:
             continue
         C, H = r
-        for _ in range(2):
+        zq = DU.road_z(B, C)
+        for _ in range(2 if zq is None else 12):
             C[1:-1] = 0.25 * C[:-2] + 0.5 * C[1:-1] + 0.25 * C[2:]
+        zq = DU.road_z(B, C)
         tng, nrm = _frame(C)                               # nrm: left of the travel direction a -> b
         sg = 1.0 if side == "bal" else -1.0
         Q = C + nrm * sg * (H[:, None] + 0.75)
@@ -2380,7 +2413,7 @@ def survey_guardrails(B, S, segs):
             while v + 1 < len(Q) and clear[v + 1]:
                 v += 1
             if v - u >= 3:
-                n_m += TG._rail(B, S, Q[u:v + 1], nrm[u:v + 1] * sg)
+                n_m += TG._rail(B, S, Q[u:v + 1], nrm[u:v + 1] * sg, None if zq is None else zq[u:v + 1])
             u = v + 1
         n_s += 1
     B.notes["survey_guardrail_m"] = int(n_m)

@@ -89,6 +89,23 @@ def init(to_local, to_lonlat, cache_dir, log=print):
             X, Y = to_local(np.array([p["lon"] for p in g]), np.array([p["lat"] for p in g]))
             highways.append((e, np.c_[X, Y]))
 
+    def ms_near(at, r=15.0):
+        """the Microsoft footprint at (lat, lon): their ids are running numbers, another download moves them"""
+        x_, y_ = to_local(np.array([at[1]]), np.array([at[0]]))
+        q = np.array([float(np.ravel(x_)[0]), float(np.ravel(y_)[0])])
+        best = None
+        for k_, e in els.items():
+            if e["type"] == "way" and -9000000 < e["id"] <= -1000000 and e.get("geometry"):
+                g0 = e["geometry"][0]
+                if abs(g0["lat"] - at[0]) > 0.002 or abs(g0["lon"] - at[1]) > 0.003:
+                    continue
+                d_ = float(np.hypot(*(_poly(e, to_local).mean(0) - q)))
+                if d_ < r and (best is None or d_ < best[0]):
+                    best = (d_, e["id"])
+        if best is None:
+            log("places: no Microsoft footprint at", at)
+        return None if best is None else best[1]
+
     def nearest_street(pt, classes=("residential", "unclassified", "living_street", "tertiary", "secondary")):
         best = None
         for e, Q in highways:
@@ -175,6 +192,10 @@ def init(to_local, to_lonlat, cache_dir, log=print):
     import trackcfg as TC_
     for i_ in TC_.T.get("drop_buildings") or ():          # footprints under a landmark built on its own
         STATE["drop"].add(int(i_))
+    for at_ in TC_.T.get("drop_buildings_at") or ():
+        i_ = ms_near(at_, 20.0)
+        if i_ is not None:
+            STATE["drop"].add(int(i_))
     xbs_ = list(c.get("extra_buildings", ())) + list(TC_.T.get("extra_buildings") or ())
     for k, xb in enumerate(xbs_):
         ll_ = np.asarray(xb["poly"], float)
@@ -227,7 +248,7 @@ def init(to_local, to_lonlat, cache_dir, log=print):
             log("places: slip lane skipped:", e)
     # ---- the houses (Kele u. 15 and 15/A), the yard, the parking places
     for hs in c.get("houses", ()):
-        key = ("way", hs["osm"]) if "osm" in hs else ("way", hs["ms"])
+        key = ("way", hs["osm"] if "osm" in hs else ms_near(hs["ms_at"]))
         e = els.get(key)
         if e is None:
             log("places: house %s not in the data" % hs.get("name"))
@@ -266,6 +287,7 @@ def init(to_local, to_lonlat, cache_dir, log=print):
                                                                                  "bakony:place": "pads"}, to_lonlat))
     if c.get("yard"):
         hs = [STATE["houses"][n] for n in c["yard"] if n in STATE["houses"]]
+        hs = [h for h in hs if np.hypot(*(h["c"] - hs[0]["c"])) < 80.0]
         if hs:
             h0 = hs[0]
             u, v = h0["u"], h0["v"]
