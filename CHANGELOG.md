@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v93** (2026-12-12 23:46): Roads: double solid no-overtaking line on blind bends and crests plus OSM overtaking=no (streets.py no_pass_mask); open-world bus stops, shelters and kilometre stones (roadside93.py). Three regions and the merge rebuilt; not installed. Note: detail_build.py was edited again for v95 before this commit, so its v93 version is not archived.
 - **v92** (2026-12-11 13:06): Detailed buildings (bld.py, bld_tex.py, town_extras.py) and draw distances per mesh, all three regions rebuilt. Note: bld.py was still being edited after this build, so it arrives with the merged-track commit.
 - **v91** (2026-12-11 10:13): Fuel stations (fuel.py, fuel_sites.py, fuel_tex.py): the stations of the region as real models with textures. Note: build_track.py, detail_build.py, detail_textures.py and ac_package.py were edited again for v92 before this commit, so their v91 versions are not archived; their changes arrive with v92. No Ajka zip was kept from this build; the whole track is the ajka-bakony-v91 release.
 - **v90** (2026-12-11 04:43): Road 8 Herend - Marko as one continuous 2x2 dual carriageway (dual.py: common axis and height, even median guardrail); trees back in Ajka, no floating trees at Band; backdrop hills no longer cover valleys and are there east of Herend too. Note: build_track.py and city.py were edited during this build, so they arrive with the merged-track commit.

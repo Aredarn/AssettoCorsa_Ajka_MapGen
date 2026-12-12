@@ -297,5 +297,8 @@ if NAME not in TRACKS:
 T = TRACKS[NAME]
 if NAME in ("ajka", "bakony2", "ajka_ext"):          # v91: the real fuel stations of this region (fuel.py)
     T["fuel_stations"] = NAME
+# the projected frame of the map (metres) and its country: UTM 33N / Hungary unless the map says otherwise
+CRS = int(T.get("crs", 32633))
+COUNTRY = T.get("country", "Hungary")
 CACHE = os.path.join(HERE, "cache" if NAME == "bakony" else "cache_" + NAME)
 OUT = os.path.join(HERE, "out" if NAME == "bakony" else "out_" + NAME)

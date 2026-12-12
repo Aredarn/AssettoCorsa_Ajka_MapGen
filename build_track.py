@@ -47,7 +47,7 @@ CACHE_DIR = TC.CACHE
 OUT_DIR = TC.OUT
 OUT_NAME = TC.T["out_name"]
 
-CRS_EPSG = 32633      # UTM 33N, metres. (Hungary's EOV would be 23700.)
+CRS_EPSG = TC.CRS      # UTM 33N (trackcfg "crs"), metres. (Hungary's EOV would be 23700.)
 WIDTH_SCALE = float(TC.T.get("width_scale", 1.0))     # every carriageway wider by this factor (trackcfg)
 ROAD_WIDTH = float(TC.T.get("road_width", 7.0)) * WIDTH_SCALE   # m, the widest carriageway of the map
 ROAD_REF_W = {k_: v_ * WIDTH_SCALE for k_, v_ in TC.T["road_ref_w"].items()}                # m, by road number
@@ -204,7 +204,7 @@ def get_waypoints():
         return wp
     wp = []
     for name in PLACES:
-        q = urllib.parse.urlencode({"q": name + ", Hungary", "format": "json", "limit": 1,
+        q = urllib.parse.urlencode({"q": name + ", " + TC.COUNTRY, "format": "json", "limit": 1,
                                     "countrycodes": "hu"})
         res = json.loads(http_get("https://nominatim.openstreetmap.org/search?" + q))
         if not res:
@@ -682,7 +682,7 @@ def dem_patch_grids(dem_at, patches, to_m, ox, oy, log=print, cell=5.0):
         log("dem patches: no GLO-30 tile (%s), skipped" % tif)
         return out
     G = np.asarray(_Im.open(tif), np.float32)
-    to_ll_ = __import__("pyproj").Transformer.from_crs(32633, 4326, always_xy=True)
+    to_ll_ = __import__("pyproj").Transformer.from_crs(TC.CRS, 4326, always_xy=True)
 
     def glo(px, py):
         lo, la = to_ll_.transform(px + ox, py + oy)
@@ -1164,8 +1164,8 @@ def write_track_files(ac_dir, name, length_m, run):
     with open(os.path.join(ac_dir, "data", "lighting.ini"), "w", encoding="utf-8", newline="\r\n") as f:
         f.write("[LIGHTING]\nSUN_PITCH_ANGLE=35\nSUN_HEADING_ANGLE=300\n")
     ui = {"name": TRACK_TITLE, "description": TRACK_DESC,
-          "tags": ["circuit", "road", "real world", "Hungary"], "geotags": TC.T["geotags"],
-          "country": "Hungary", "city": TC.T["city"], "length": str(int(round(length_m))), "width": "7",
+          "tags": ["circuit", "road", "real world", TC.COUNTRY], "geotags": TC.T["geotags"],
+          "country": TC.COUNTRY, "city": TC.T["city"], "length": str(int(round(length_m))), "width": "7",
           "pitboxes": str(N_PIT), "run": run}
     with open(os.path.join(ac_dir, "ui", "ui_track.json"), "w", encoding="utf-8") as f:
         json.dump(ui, f, indent=1, ensure_ascii=False)
@@ -2175,7 +2175,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             ok_ = dn_ >= hw + DITCH_FROM - 0.3                      # not on another road arm
             dpts, ddz = dpts[ok_], ddz[ok_]
             # ring points that would fall inside a ditch cross-section are replaced by the ditch points
-            if len(ring):
+            if len(ring) and len(dpts):
                 kdd = kdtree.KDTree(len(dpts))
                 for k_, (a_, b_) in enumerate(dpts):
                     kdd.insert((a_, b_, 0.0), k_)

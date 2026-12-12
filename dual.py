@@ -208,8 +208,8 @@ def main():
     import trackcfg
     T = trackcfg.TRACKS["bakony2"] if hasattr(trackcfg, "TRACKS") else trackcfg.T
     ox, oy = T["world_origin"]
-    utm = Transformer.from_crs(4326, 32633, always_xy=True)
-    back = Transformer.from_crs(32633, 4326, always_xy=True)
+    utm = Transformer.from_crs(4326, __import__("trackcfg").CRS, always_xy=True)
+    back = Transformer.from_crs(__import__("trackcfg").CRS, 4326, always_xy=True)
     # the LiDAR terrain model, with build_track's own reader
     src = open(os.path.join(HERE, "build_track.py"), encoding="utf-8").read()
     src = src[src.index("class LidarDtm"):src.index("def clip_to_seam")]

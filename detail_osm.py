@@ -36,7 +36,7 @@ def stretch_line():
     pts = []
     for nm in (STRETCH["from"], STRETCH["to"]):
         r = _get("https://nominatim.openstreetmap.org/search?" +
-                 urllib.parse.urlencode({"q": nm + ", Hungary", "format": "json", "limit": 1}))
+                 urllib.parse.urlencode({"q": nm + ", " + trackcfg.COUNTRY, "format": "json", "limit": 1}))
         pts.append((float(r[0]["lon"]), float(r[0]["lat"])))
     rt = _get("https://router.project-osrm.org/route/v1/driving/%f,%f;%f,%f?overview=full&geometries=geojson"
               % (pts[0] + pts[1]))["routes"][0]
@@ -198,7 +198,7 @@ def summary(elements):
 
 if __name__ == "__main__":
     from pyproj import Transformer
-    tm = Transformer.from_crs(4326, 32633, always_xy=True)
+    tm = Transformer.from_crs(4326, trackcfg.CRS, always_xy=True)
     line = stretch_line()
     X, Y = tm.transform(line[:, 0], line[:, 1])
     L = np.c_[X, Y]

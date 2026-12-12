@@ -69,7 +69,7 @@ def _band_colour(a, x0, x1, y0, y1, roof=False):
 
 def main():
     os.makedirs(THUMBS, exist_ok=True)
-    tm = Transformer.from_crs(4326, 32633, always_xy=True)
+    tm = Transformer.from_crs(4326, trackcfg.CRS, always_xy=True)
     P = np.load(os.path.join(HERE, "out", "centerline_xyz.npy"))[:, :2] + np.load(os.path.join(HERE, "out", "origin.npy"))
     # road grid for distance tests
     cell = 50.0

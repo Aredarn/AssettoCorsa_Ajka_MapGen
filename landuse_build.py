@@ -78,7 +78,7 @@ def _photo_crops(cls, fid, fields, to_m, ox, oy, x0, y0, res, step=2, win=5):
     iy, ix = np.nonzero(sub >= 0)
     if not len(iy):
         return fid, fields
-    to_ll = Transformer.from_crs(32633, 4326, always_xy=True)
+    to_ll = Transformer.from_crs(__import__("trackcfg").CRS, 4326, always_xy=True)
     xs = x0 + (ix * step + step / 2.0) * res + ox
     ys = y0 + (iy * step + step / 2.0) * res + oy
     lo, la = to_ll.transform(xs, ys)

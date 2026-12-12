@@ -556,6 +556,7 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
                                      oneway=t.get("oneway") == "yes" or ring, name=t.get("name", ""),
                                      service=t.get("service", "") if cls == "service" else "",
                                      bridge=t.get("bridge") not in (None, "no"),
+                                     ref=str(t.get("ref", "")), ovt=str(t.get("overtaking", "")),
                                      deck=auto_.get(int(e["id"])) if len(Q) >= len(P) - 1 else None))
                     n_m += float(np.hypot(*np.diff(Q, axis=0).T).sum())
             k = j + 1
@@ -1838,6 +1839,53 @@ def _build_pads(B, S, lift):
     B.notes["junction_aprons"] = n_pad
 
 
+def no_pass_mask(B, S, n, w, C, s, L, P):
+    """v93: where the centre line of a two-way country road is solid (double): OSM overtaking=no, bends tighter than
+    ~110 m radius (blind: wood / bank beside them) and crests (vertical radius < ~1500 m: sight distance < ~110 m).
+    Runs are widened by 12 m, gaps shorter than 40 m closed, runs shorter than 25 m dropped. None = ordinary road."""
+    if w.get("ovt") == "no":
+        return np.ones(len(s), bool)
+    import touge as TG
+    k = np.abs(np.interp(s, L, TG.curvature(P))) > 1.0 / 110.0
+    try:
+        z = np.asarray(ribbon_z(B, S, C, w["prio"], own=n, C=C), float)
+        h = 14
+        zs = np.convolve(np.r_[np.full(6, z[0]), z, np.full(6, z[-1])], np.ones(13) / 13.0, mode="valid")
+        if len(zs) > 2 * h + 2:
+            k2 = np.zeros(len(zs))
+            k2[h:-h] = (zs[2 * h:] - 2 * zs[h:-h] + zs[:-2 * h]) / float(h * h)
+            k |= k2 < -1.0 / 1500.0
+    except Exception:
+        pass
+    if not k.any():
+        return None
+    def grow(m, r):
+        out = m.copy()
+        for sh in range(1, r + 1):
+            out[sh:] |= m[:-sh]
+            out[:-sh] |= m[sh:]
+        return out
+    k = grow(k, 12)
+    # close gaps < 40 m
+    idx = np.nonzero(k)[0]
+    for a, b in zip(idx[:-1], idx[1:]):
+        if 1 < b - a <= 40:
+            k[a:b] = True
+    # drop runs < 25 m
+    j = 0
+    while j < len(k):
+        if k[j]:
+            e = j
+            while e + 1 < len(k) and k[e + 1]:
+                e += 1
+            if e - j + 1 < 25:
+                k[j:e + 1] = False
+            j = e + 1
+        else:
+            j += 1
+    return k if k.any() else None
+
+
 def paint(B, S, near_loop, dash=3.0, gap=6.0):
     """road markings on the main streets and the roundabout rings as painted strips: edge lines, and the broken
     centre line on two-way main streets. They stop where another carriageway or a junction apron begins (the old
@@ -1883,6 +1931,7 @@ def paint(B, S, near_loop, dash=3.0, gap=6.0):
                 hv = np.minimum(hv, h_ + (half - h_) * t_ * t_ * (3 - 2 * t_))
         lines = [] if wide and not lane and not tg_ and w["cls"] not in MARKED else [(-(half - 0.3), 0.15 if ring else 0.12, False), (half - 0.3, 0.15 if ring else 0.12, False)]
         nl_ = int(w.get("lanes") or 0)
+        nop = None
         if not ring and not w.get("oneway"):
             if nl_ == 3:                                   # 2+1: the line between the single lane and the pair
                 lines += [(-1.0 / 3.0, 0.12, True, True), (1.0 / 3.0, 0.12, True, True)]
@@ -1890,6 +1939,15 @@ def paint(B, S, near_loop, dash=3.0, gap=6.0):
                 lines += [(0.0, 0.12, False), (-0.5, 0.12, True, True), (0.5, 0.12, True, True)]
             else:
                 lines.append((0.0, 0.12 if w["cls"] in MARKED or tg_ else 0.10, True))
+                nop = None
+                if w["cls"] in MARKED and not tg_ and not w.get("town") and not w.get("dual") and not w.get("gravel"):
+                    try:
+                        nop = no_pass_mask(B, S, n, w, C, s, L, P)
+                    except Exception as e_:
+                        print("[track] no-overtaking mask skipped:", e_)
+                if nop is not None:
+                    lines += [(-0.038, 0.11, False, True, "dbl"), (0.038, 0.11, False, True, "dbl")]
+                    B.notes["no_overtaking_m"] = B.notes.get("no_overtaking_m", 0) + int(nop.sum())
         elif not ring and nl_ >= 2:                        # one carriageway of a dual road: its lane lines
             lines += [(-1.0 + 2.0 * k_ / nl_, 0.12, True, True) for k_ in range(1, nl_)]
         for ln_ in lines:
@@ -1937,6 +1995,10 @@ def paint(B, S, near_loop, dash=3.0, gap=6.0):
                     import touge as TG
                     solid |= np.abs(np.interp(s, L, TG.curvature(P))) > 1 / 70.0
                 ok &= solid | ((s % (dash_ + gap_)) < dash_)
+                if nop is not None and off == 0.0 and not inner:
+                    ok &= ~nop                              # the double solid line takes over here
+            if len(ln_) > 4 and ln_[4] == "dbl" and nop is not None:
+                ok &= nop
             if w.get("dual"):                                # both sides of one road: where they still run in one another
                 import dual as DU_
                 da_, sp_ = DU_.across(Q)

@@ -42,7 +42,7 @@ def overpass(q, tries=3):
 def main():
     os.makedirs(TC.CACHE, exist_ok=True)
     ll = B.get_route_lonlat()[:, :2]
-    tm = Transformer.from_crs(4326, 32633, always_xy=True)
+    tm = Transformer.from_crs(4326, TC.CRS, always_xy=True)
     X, Y = tm.transform(ll[:, 0], ll[:, 1])
     R = np.c_[X, Y]
     c = np.r_[0, np.cumsum(np.hypot(*np.diff(R, axis=0).T))]

@@ -54,7 +54,7 @@ def fetch_near(reach=200.0, log=print):
         open(lf, "wb").write(urllib.request.urlopen(urllib.request.Request(
             "https://minedbuildings.z5.web.core.windows.net/global-buildings/dataset-links.csv", headers=UA), timeout=120).read())
     rows = [row for row in csv.DictReader(io.open(lf, encoding="utf-8")) if row["QuadKey"] in keys]
-    tm = Transformer.from_crs(4326, 32633, always_xy=True)
+    tm = Transformer.from_crs(4326, trackcfg.CRS, always_xy=True)
     X, Y = tm.transform(r[:, 0], r[:, 1])
     R = np.c_[X, Y]
     c = np.r_[0, np.cumsum(np.hypot(*np.diff(R, axis=0).T))]
@@ -100,8 +100,8 @@ def fetch_near(reach=200.0, log=print):
 
 def main():
     fetch_near()
-    tm = Transformer.from_crs(4326, 32633, always_xy=True)
-    tl = Transformer.from_crs(32633, 4326, always_xy=True)
+    tm = Transformer.from_crs(4326, trackcfg.CRS, always_xy=True)
+    tl = Transformer.from_crs(trackcfg.CRS, 4326, always_xy=True)
     osm = {}
     for fn in ("loop_osm.json", "zirc_osm.json", "csesznek_osm.json", "town_osm.json"):
         fp = os.path.join(CACHE, fn)

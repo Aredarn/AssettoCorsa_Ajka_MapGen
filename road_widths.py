@@ -315,8 +315,8 @@ if __name__ == "__main__":
     from pyproj import Transformer
     CACHE = _TC.CACHE
     ll = np.array(json.load(open(os.path.join(CACHE, "route.json"))))[:, :2]
-    to_m = Transformer.from_crs(4326, 32633, always_xy=True)
-    to_g = Transformer.from_crs(32633, 4326, always_xy=True)
+    to_m = Transformer.from_crs(4326, _TC.CRS, always_xy=True)
+    to_g = Transformer.from_crs(_TC.CRS, 4326, always_xy=True)
     X, Y = to_m.transform(ll[:, 0], ll[:, 1])
     ox, oy = round(float((np.min(X) + np.max(X)) / 2), -2), round(float((np.min(Y) + np.max(Y)) / 2), -2)
     els = {}

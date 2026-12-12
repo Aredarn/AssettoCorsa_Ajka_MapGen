@@ -129,8 +129,8 @@ def patch(data, name=""):
         return data
     from pyproj import Transformer
     import places
-    fw = Transformer.from_crs(4326, 32633, always_xy=True)
-    bw = Transformer.from_crs(32633, 4326, always_xy=True)
+    fw = Transformer.from_crs(4326, __import__("trackcfg").CRS, always_xy=True)
+    bw = Transformer.from_crs(__import__("trackcfg").CRS, 4326, always_xy=True)
     ats = np.array([s["at"] for s in SITES.values()], float)
     box = []
     for n, s in SITES.items():

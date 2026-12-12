@@ -19,7 +19,7 @@ import urllib.parse
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CACHE = os.path.join(HERE, "cache", "copernicus")
+CACHE = os.path.join(HERE, "cache", "copernicus" + ("" if __import__("trackcfg").CRS == 32633 else "_%d" % __import__("trackcfg").CRS))
 BASE = "https://image.discomap.eea.europa.eu/arcgis/rest/services/GioLandPublic/%s/ImageServer/exportImage"
 LAYERS = {"tcd": "HRL_TreeCoverDensity_2018", "dlt": "HRL_DominantLeafType2018"}
 UA = {"User-Agent": "bakony-ac-track-script/1.0"}
@@ -34,7 +34,7 @@ def _tile(layer, X0, Y0, n):
     if os.path.exists(cp):
         return np.load(cp)
     from PIL import Image
-    q = {"bbox": "%d,%d,%d,%d" % (X0, Y0, X0 + n * RES, Y0 + n * RES), "bboxSR": 32633, "imageSR": 32633,
+    q = {"bbox": "%d,%d,%d,%d" % (X0, Y0, X0 + n * RES, Y0 + n * RES), "bboxSR": __import__("trackcfg").CRS, "imageSR": __import__("trackcfg").CRS,
          "size": "%d,%d" % (n, n), "format": "tiff", "compression": "None", "pixelType": "U8",
          "interpolation": "RSP_NearestNeighbor", "f": "image"}
     url = BASE % LAYERS[layer] + "?" + urllib.parse.urlencode(q)
@@ -65,7 +65,7 @@ def _worldcover_fill(layer, X0, Y0, nx, ny, miss, g, log):
     broadleaved). Returns how many were filled"""
     import worldcover as WC
     from pyproj import Transformer
-    tg = Transformer.from_crs(32633, 4326, always_xy=True)
+    tg = Transformer.from_crs(__import__("trackcfg").CRS, 4326, always_xy=True)
     rr, cc = np.nonzero(miss)
     xs, ys = X0 + (cc + 0.5) * RES, Y0 + (rr + 0.5) * RES
     lo, la = tg.transform(xs, ys)

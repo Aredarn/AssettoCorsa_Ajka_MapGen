@@ -189,7 +189,7 @@ class Cop:
     def __init__(self, lines, log=print):
         from pyproj import Transformer
         import copernicus_trees as CT
-        self.tr = Transformer.from_crs(4326, 32633, always_xy=True)
+        self.tr = Transformer.from_crs(4326, TC.CRS, always_xy=True)
         a = np.concatenate([l for _, l in lines])
         X, Y = self.tr.transform(a[:, 0], a[:, 1])
         self.cop = CT.fetch(np.min(X) - 200, np.min(Y) - 200, np.max(X) + 200, np.max(Y) + 200, log=log)
@@ -750,7 +750,7 @@ def _tcd(lon, lat):
     try:
         from pyproj import Transformer
         import copernicus_trees as CT
-        tr = Transformer.from_crs(4326, 32633, always_xy=True)
+        tr = Transformer.from_crs(4326, TC.CRS, always_xy=True)
         X, Y = tr.transform(lon, lat)
         X, Y = np.asarray(X), np.asarray(Y)
         cop = CT.fetch(X.min() - 50, Y.min() - 50, X.max() + 50, Y.max() + 50, log=lambda *a: None)

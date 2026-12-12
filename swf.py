@@ -15,7 +15,7 @@ import urllib.parse
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CACHE = os.path.join(HERE, "cache", "copernicus")
+CACHE = os.path.join(HERE, "cache", "copernicus" + ("" if __import__("trackcfg").CRS == 32633 else "_%d" % __import__("trackcfg").CRS))
 URL = ("https://image.discomap.eea.europa.eu/arcgis/rest/services/GioLandPublic/HRL_SmallWoodyFeatures_2021_005m/"
        "ImageServer/exportImage")
 UA = {"User-Agent": "bakony-ac-track-script/1.0"}
@@ -29,7 +29,7 @@ def _tile(X0, Y0, n):
     if os.path.exists(cp):
         return np.load(cp)
     from PIL import Image
-    q = {"bbox": "%d,%d,%d,%d" % (X0, Y0, X0 + n * RES, Y0 + n * RES), "bboxSR": 32633, "imageSR": 32633,
+    q = {"bbox": "%d,%d,%d,%d" % (X0, Y0, X0 + n * RES, Y0 + n * RES), "bboxSR": __import__("trackcfg").CRS, "imageSR": __import__("trackcfg").CRS,
          "size": "%d,%d" % (n, n), "format": "tiff", "compression": "None", "pixelType": "U8",
          "interpolation": "RSP_NearestNeighbor", "f": "image"}
     data = urllib.request.urlopen(urllib.request.Request(URL + "?" + urllib.parse.urlencode(q), headers=UA),

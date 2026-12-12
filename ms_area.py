@@ -21,8 +21,8 @@ ID0 = -1000000
 
 
 def main(log=print):
-    tm = Transformer.from_crs(4326, 32633, always_xy=True)
-    tl = Transformer.from_crs(32633, 4326, always_xy=True)
+    tm = Transformer.from_crs(4326, trackcfg.CRS, always_xy=True)
+    tl = Transformer.from_crs(trackcfg.CRS, 4326, always_xy=True)
     osm, roads = {}, []
     for fn in ("loop_osm.json", "osm_area.json", "town_osm.json"):
         fp = os.path.join(CACHE, fn)
