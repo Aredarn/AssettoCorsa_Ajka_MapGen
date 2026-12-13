@@ -321,6 +321,45 @@ class DetailBuilder:
         return 1.0 if (px - self.cx[i]) * self.nx[i] + (py - self.cy[i]) * self.ny[i] >= 0 else -1.0
 
     # ------------------------------------------------------------ houses
+    def _margin(self, Q, mg):
+        """smallest (distance to the road - (hw + mg)) over the outline Q, sampled every 1 m, and its point"""
+        best, bp = 1e9, None
+        n = len(Q)
+        for k_ in range(n):
+            a_, b_ = Q[k_], Q[(k_ + 1) % n]
+            L_ = float(np.hypot(*(b_ - a_)))
+            for f_ in np.arange(0.0, max(L_, 1e-6), 1.0) / max(L_, 1e-6):
+                q_ = a_ + (b_ - a_) * f_
+                m_ = self.road_dist(float(q_[0]), float(q_[1])) - (self.hw + mg)
+                if m_ < best:
+                    best, bp = m_, q_
+        return best, bp
+
+    def _push_off(self, P, mg):
+        """a building that stands on a street: first pushed away from it (up to 6 m), then shrunk to 88 / 75 % about its
+        centre and pushed again; None if it still touches a carriageway"""
+        P = np.asarray(P, float)
+        cen = P.mean(0)
+        for scale in (1.0, 0.88, 0.75):
+            Q = cen + (P - cen) * scale
+            moved = 0.0
+            for _ in range(5):
+                m_, bp = self._margin(Q, mg)
+                if m_ >= 0.3:
+                    return Q
+                cx, cy = self.road_frame(float(bp[0]), float(bp[1]))[:2]
+                v = np.array([bp[0] - cx, bp[1] - cy])
+                nv = float(np.hypot(*v))
+                if nv < 1e-6:
+                    v, nv = Q.mean(0) - bp, 1.0
+                    nv = float(np.hypot(*v)) or 1.0
+                step = min(-m_ + 0.5, 6.0 - moved)
+                if step <= 0.05:
+                    break
+                Q = Q + v / nv * step
+                moved += step
+        return None
+
     def houses(self, buildings):
         n_house = n_church = 0
         self._fence_houses = []
@@ -420,6 +459,11 @@ class DetailBuilder:
                 pieces = []
                 if area > 160.0 and self.S is not None and self.S.get("net") is not None:
                     pieces = [q_ for q_ in WK.clip_off_roads(self, P) if poly_area(q_) > 0.35 * area or poly_area(q_) > 250.0]
+                if not pieces:
+                    Q95_ = self._push_off(P, mg_)             # v95: shrunk / pushed off the carriageway instead of dropped
+                    if Q95_ is not None:
+                        pieces = [Q95_]
+                        self.notes["buildings_pushed_off"] = self.notes.get("buildings_pushed_off", 0) + 1
                 if not pieces:
                     self.notes["buildings_on_streets_skipped"] = self.notes.get("buildings_on_streets_skipped", 0) + 1
                     continue
@@ -723,7 +767,7 @@ class DetailBuilder:
         commercial = kind_ in ("industrial", "warehouse", "retail", "commercial", "supermarket", "apartments", "office") \
             or (levels >= 3 and area > 250.0)
         squarish_big = area > 450.0 and a / max(b, 0.1) < 1.6          # a hip roof here would be a huge pyramid
-        if not church and ((area > 450.0 and commercial) or squarish_big or (area / rect_area < 0.72 and area > 120.0)):
+        if not church and ((area > 450.0 and commercial) or squarish_big or (area / rect_area < (0.88 if (block or levels >= 3 or kind_ in ("apartments", "commercial", "retail", "industrial")) else 0.72) and area > 120.0)):
             # big halls, farm complexes, L / U shapes: a flat roof over the real outline (a hip roof over the whole
             # bounding rectangle made orange "pyramids" bigger than the building)
             zt = top + (0.45 if block or area > 450.0 else 0.25)
@@ -951,10 +995,12 @@ class DetailBuilder:
 
     def bus_stops(self, stops, shelters):
         n = 0
+        self._stops_done = []
         for px, py in stops:
             i, d = self.nearest(px, py)
             if d > 40:
                 continue
+            self._stops_done.append((px, py))
             side = self.side_of_road(i, px, py) if d > 1.0 else -1.0
             face = -1.0 if side < 0 else 1.0
             self.board("det_busstop", "det_signback", i, side * (self.hw + 1.6), face, 0.5, 0.5, 2.0, posts=1)
@@ -2059,6 +2105,15 @@ def build(ctx, elements, mly_feats=None):
         B.g.far = False
     B.village_signs()
     B.bus_stops(data["stops"], data["shelters"])
+    try:                                                              # v93: bus stops and km stones of the open world
+        if B.S is not None and ctx.get("area_elements"):
+            import roadside93 as RS93
+            RS93.bus_stops(B, ctx["area_elements"], to_local)
+            RS93.km_stones(B)
+    except Exception as e:  # noqa
+        import traceback
+        print("[track] roadside93 skipped:", e)
+        traceback.print_exc()
     B.priority_signs(major)
     B.delineators(all_j)
     B.guardrails(bridge_runs(data["bridges"], B.nearest, B.stretch, B.N, B.hw), data["streams"])

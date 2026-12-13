@@ -472,7 +472,7 @@ def church_wall(A, p0, d, L, floor, top, mid):
     if mid:
         for k in range(n + 1):                                        # pilasters
             t = float(np.clip(k * L / max(n, 1), .45, max(L - .45, .45)))
-            if L < 16.0 and abs(t - L / 2) < 2.2:                     # (the door of the gable front stays free)
+            if L < 26.0 and abs(t - L / 2) < 2.4:                     # (the door of the gable front stays free)
                 continue
             fr.box(A, "white", t - .35, t + .35, 0, .28, floor + .5, top - .5, "flrt")
         fr.box(A, "white", -.1, L + .1, 0, .32, top - .55, top - .1, "ftb")
