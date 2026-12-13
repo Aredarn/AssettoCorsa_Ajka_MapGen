@@ -138,6 +138,8 @@ def split_by_vertex_limit(F, limit=MAX_VERTS):
             yield part[sub]
 
 
+import os as _os
+WELD = _os.environ.get("KN5_WELD", "1") != "0"
 PHYS_MAX_TRIS = 20000     # collision meshes: AC drops triangles past index 65535 (cars fall through there);
 PHYS_MAX_EXT = 1000.0     # modders keep road/terrain colliders under ~20k triangles and under 1 km across
 
@@ -202,6 +204,19 @@ class KN5Writer:
         assert n <= 65535 and len(F) > 0, (name, n)
         vb = np.empty((n, 11), "<f4")
         vb[:, 0:3], vb[:, 3:6], vb[:, 6:8], vb[:, 8:11] = V, N, UV, T
+        if WELD and n > 3:
+            # v94: vertices whose position, normal, uv and tangent are bit-identical are one vertex (no visual change)
+            vv = np.ascontiguousarray(vb).view(np.dtype((np.void, 44))).ravel()
+            _, first, inv = np.unique(vv, return_index=True, return_inverse=True)
+            if len(first) < n:
+                order = np.argsort(first, kind="stable")              # keep the first-occurrence order
+                rank = np.empty(len(first), np.int64)
+                rank[order] = np.arange(len(first))
+                vb = np.ascontiguousarray(vb[first[order]])
+                F = rank[inv.ravel()][np.asarray(F)]
+                self.stats["welded"] = self.stats.get("welded", 0) + (n - len(vb))
+                n = len(vb)
+                V = V[first[order]]
         lo, hi = V.min(axis=0), V.max(axis=0)
         c = (lo + hi) / 2
         r = float(np.linalg.norm(V - c, axis=1).max())
