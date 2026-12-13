@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v97** (2026-12-13 05:53): Ajka v97 = v93 roads (no-overtaking lines, bus stops, km stones) + v94 vertex welding + v95 buildings off the carriageway + traffic speed roles (traffic_csp.py). Installed in the game, not yet driven; the kn5 and AI files are LZX-compressed in the installed copy.
 - **v95** (2026-12-13 03:51): Houses on streets pushed or shrunk off the carriageway instead of dropped (1795 kept), flat roofs on L/U blocks, church door pilaster fix. Not installed.
 - **v94** (2026-12-13 01:53): kn5 vertex welding of bit-identical vertices (kn5_writer.py): only about 17 MB smaller than v93, no visual change. Not installed.
 - **v93** (2026-12-12 23:46): Roads: double solid no-overtaking line on blind bends and crests plus OSM overtaking=no (streets.py no_pass_mask); open-world bus stops, shelters and kilometre stones (roadside93.py). Three regions and the merge rebuilt; not installed. Note: detail_build.py was edited again for v95 before this commit, so its v93 version is not archived.

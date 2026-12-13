@@ -189,6 +189,11 @@ def write(path_list, S, loop, surf_z, log=print):
             if cls == "cycleway":
                 continue                                # no cars there
             role = 3 if (cls in MAIN or w0.get("ring")) else 1 if cls in ("service", "living_street", "pedestrian") else 2
+            if cls in MAIN and not w0.get("town") and not w0.get("ring"):
+                role = 4                                # v97: open country main roads: country-road speed (90), slowing to the
+                                                        # village speed where the way is inside a village (town flag)
+            elif cls in ("residential", "unclassified", "tertiary") and w0.get("town"):
+                role = 2                                # v97: village streets: 40 km/h
             prio_off = 2 if w0.get("ring") else 0
             nm = w0.get("name") or cls
             half = w0["w"] / 2
