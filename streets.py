@@ -21,6 +21,7 @@ CLASS = {
     "tertiary": (6.0, 5), "tertiary_link": (4.5, 4), "unclassified": (5.0, 4), "residential": (5.0, 3),
     "living_street": (4.0, 2), "service": (3.6, 1), "pedestrian": (4.0, 1),
 }
+PAVED = ("asphalt", "chipseal", "concrete", "concrete:plates", "concrete:lanes", "paved", "paving_stones", "sett")   # tracks to drive on
 CYCLE_W = 2.4                  # cycle paths (cls "cycleway"): part of the road surface, no cars, no priority
 SERVICE_NO = ("driveway", "emergency_access")      # every other service road (alleys, yards, works roads) is drivable
 STEP = 3.0                     # m between street samples
@@ -408,6 +409,7 @@ def _width(t, cls):
     return float(np.clip(w, 3.0, 15.0))
 
 
+PHOTO_LIDAR = 0.6               # m: how far the photos may move a street from the LiDAR terrain model
 PHOTO_SPREAD = 45.0            # m over which a photo-measured error of the elevation data reaches to other streets
 SMOOTH_IT, SMOOTH_MAX = 8, 0.9      # street centre lines: smoothing passes, largest shift (m)
 
@@ -476,6 +478,7 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
     auto_ = {k: v for k, v in auto_.items() if k not in decks_}
     touge_ids = set((TC_.T.get("touge") or {}).get("ways") or ())
     n_fix, mv = 0, []
+    n_pt = 0
     for e in elements:
         t = e.get("tags", {})
         cls = t.get("highway")
@@ -483,6 +486,12 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
             cls = "cycleway"
         if cls == "track" and e["id"] in forest:
             cls = "unclassified"                       # an asphalt forestry road of the map's own (trackcfg forest_roads)
+        elif cls == "track" and t.get("surface") in PAVED and t.get("access") not in ("no",) and \
+                e["type"] == "way" and TC_.T.get("paved_tracks", True):
+            # v98: OSM calls many paved works and farm roads "track" (155338924 behind the Poppe + Potthoff works): they
+            # were dropped with the mud tracks
+            cls = "service"
+            n_pt += 1
         if e["type"] != "way" or (cls not in CLASS and cls != "cycleway"):
             continue
         ring = t.get("junction") in ("roundabout", "circular")
@@ -548,7 +557,7 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
                 Q = P[a:b + 1]
                 if not (on_loop[a:b + 1].all()):
                     gravel_ = t.get("surface") in ("gravel", "fine_gravel", "compacted", "ground", "dirt", "unpaved") or \
-                        (t.get("highway") == "track" and t.get("surface") != "asphalt" and
+                        (t.get("highway") == "track" and t.get("surface") not in PAVED and
                          t.get("tracktype") in ("grade2", "grade3", "grade4", "grade5")) or e["id"] in gravel_ids_
                     ways.append(dict(P=Q, w=w, prio=prio, id=int(e["id"]), cls=cls, ring=ring, gravel=bool(gravel_),
                                      forest=bool(e["id"] in forest and e["id"] not in touge_ids),
@@ -588,7 +597,7 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
     if ways:
         S.update(sx=np.concatenate(xs), sy=np.concatenate(ys), shw=np.concatenate(hws),
                  sprio=np.concatenate(prio), swid=np.concatenate(wid))
-    log("open streets: %d pieces, %.1f km of drivable town streets" % (len(ways), n_m / 1000))
+    log("open streets: %d pieces, %.1f km of drivable town streets (%d paved tracks)" % (len(ways), n_m / 1000, n_pt))
     return S
 
 
@@ -701,11 +710,21 @@ def solve_heights(S, zfun, near_loop, hw_loop, lam=400.0, log=print, planes=(), 
     has_o = o_n > 0
     o_mean = np.where(has_o, o_sum / np.maximum(o_n, 1), 0.0)
     w_o = np.where(has_o, w_obs * np.sqrt(o_n), 0.0)
+    # v98: on a LiDAR terrain model (trackcfg "dem_lidar") the ground is good to some decimetres, the photos' phone GPS
+    # heights are not: they pulled whole streets 4-10 m off it and spread that to the streets next door (a correction
+    # meant for the radar data). They may now only shape the street within PHOTO_LIDAR m of the model.
+    import trackcfg as TCo_
+    lidar_ = bool(TCo_.T.get("dem_lidar"))
+    if lidar_ and has_o.any():
+        off_ = np.abs(o_mean - d)[has_o]
+        log("street heights: photo heights held within %.1f m of the LiDAR model (%d of %d samples were further off, at most %.1f m)" % (
+            PHOTO_LIDAR, int((off_ > PHOTO_LIDAR).sum()), int(has_o.sum()), float(off_.max())))
+        o_mean = np.where(has_o, d + np.clip(o_mean - d, -PHOTO_LIDAR, PHOTO_LIDAR), o_mean)
     # the error of the elevation data is the same for the streets next door (the 30 m radar data counts a housing
     # estate's blocks and tree crowns as ground): where photos measure it, streets without photos nearby are corrected
     # by it too, fading out over ~PHOTO_SPREAD m. Before, they stood 3-5 m over the measured ones (Jubileumi park: a
     # car park between them sloped 20 %)
-    if has_o.any() and PHOTO_SPREAD > 0.0:
+    if has_o.any() and PHOTO_SPREAD > 0.0 and not lidar_:
         jo = np.nonzero(has_o)[0]
         bo = np.clip(o_mean[jo] - d[jo], -8.0, 8.0)
         wj = np.minimum(np.sqrt(o_n[jo]), 2.0)

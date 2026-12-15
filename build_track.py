@@ -140,6 +140,24 @@ def log(*a):
     print("[track]", *a, flush=True)
 
 
+STAGES = []                                          # (name, seconds since the epoch): the build's clock (v98)
+
+
+def stage(name):
+    """a main step of the build begins: its time goes into the log, the table at the end tells where the time went"""
+    now = time.time()
+    if STAGES:
+        log("[time] %s: %.0f s" % (STAGES[-1][0], now - STAGES[-1][1]))
+    STAGES.append((name, now))
+
+
+def stage_table():
+    stage("end")
+    d = [(b[1] - a[1], a[0]) for a, b in zip(STAGES[:-1], STAGES[1:])]
+    tot = max(sum(q[0] for q in d), 1e-9)
+    log("[time] all steps %.0f s: %s" % (tot, ", ".join("%s %.0f s (%.0f %%)" % (n_, t_, 100 * t_ / tot) for t_, n_ in sorted(d, reverse=True))))
+
+
 def K5_NM_PROPS(amb, dif, spec, exp):
     import kn5_writer
     return kn5_writer.NM_PROPS(amb, dif, spec, exp)
@@ -1085,7 +1103,8 @@ def write_grass_fx(ac_dir, det_mats, with_landuse):
     Keys as documented at cup.acstuff.club/docs/csp/tracks/grass-fx. Without CSP the file is simply ignored."""
     grass = ["terrain_grass"] + (["terrain_meadow", "terrain_alfalfa"] if with_landuse else [])
     occl = ["road_asphalt", "road_asphalt_b", "road_asphalt_r", "road_shoulder"] + [m for m in ("det_asphalt", "det_street", "det_track", "det_streetm",
-                                                                                "det_streetr", "det_street_old", "det_water") if m in det_mats]
+                                                                                "det_streetr", "det_street_old", "det_water", "det_gravel", "det_paver", "det_concrete", "det_kerb",
+                                                                                "det_edge", "det_ballast", "det_ballast_old") if m in det_mats]
     mask = ("MASK_MAIN_THRESHOLD = -1\nMASK_RED_THRESHOLD = 0\nMASK_MIN_LUMINANCE = -1\nMASK_MAX_LUMINANCE = 1\n")
     txt = ("; Grass FX for Custom Shaders Patch - written by build_track.py\n"
            "[GRASS_FX]\n"
@@ -1179,6 +1198,7 @@ def write_ai_and_maps(ac_dir, layout_dummies, x, y, zrb, ai):
               traffic=set of slugs that get the right-lane traffic line)"""
     import ai_lines as AL
     nx_, ny_, hwv_ = ai["nx"], ai["ny"], ai["hwv"]
+    grids = {}                                                # the racing line's and the traffic lane's grid, made once
     for slug, (nm, i0, _) in layout_dummies.items():
         r = lambda a_: np.roll(a_, -i0)                                       # noqa: E731
         X, Y, Z, NX, NY, HW = r(x), r(y), r(zrb), r(nx_), r(ny_), r(hwv_)
@@ -1194,7 +1214,11 @@ def write_ai_and_maps(ac_dir, layout_dummies, x, y, zrb, ai):
             v, kap, turn = AL.speeds(X, Y, Z)
             hl, hr = HW.copy(), HW.copy()
         d = os.path.join(ac_dir, slug)
-        sz = AL.write_ai(os.path.join(d, "ai", "fast_lane.ai"), np.c_[X, Y, Z + 0.02], hl, hr, v, kap, turn)
+        if traffic not in grids:
+            b_ = lambda a_: np.roll(a_, i0)                                   # noqa: E731
+            grids[traffic] = AL.nearest_grid(np.c_[b_(X), b_(Y), b_(Z)])
+        sz = AL.write_ai(os.path.join(d, "ai", "fast_lane.ai"), np.c_[X, Y, Z + 0.02], hl, hr, v, kap, turn,
+                         grid=grids[traffic], start=i0)
         AL.write_map(d, np.c_[r(x), r(y), r(zrb)], extra_lines=ai.get("streets", ()), S=ai.get("S"), touge=ai.get("touge") or (),
                      water=ai.get("water"), max_px=2400 if ai.get("S") else 1600)
         log("layout %s: AI line %d points (%.1f MB, %s, average %.0f km/h), map.png" % (
@@ -1393,6 +1417,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
     t_start = time.time()
     hw = ROAD_WIDTH / 2.0
 
+    stage("route")
     # ---- 1. route -> metric plane
     ll = route_provider()
     to_m = Transformer.from_crs(4326, CRS_EPSG, always_xy=True)
@@ -1489,6 +1514,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             log("    %.2f - %.2f km (local %.0f, %.0f)" % (s_arc[a] / 1000, s_arc[b] / 1000, x[a], y[a]))
         log("    the generated geometry will have overlapping roads there; use ROUTE_FILE to fix the route.")
 
+    stage("streets read")
     # ---- 1b. open-world towns: the whole town (every street), beyond the terrain band around the loop
     region = None
     if TC.T.get("open_areas"):
@@ -1506,6 +1532,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         tb_x0, tb_y0 = min(tb_x0, region["bbox"][0]), min(tb_y0, region["bbox"][1])
         tb_x1, tb_y1 = max(tb_x1, region["bbox"][2]), max(tb_y1, region["bbox"][3])
 
+    stage("elevation data")
     # ---- 2. DEM
     m = 300.0
     cx = np.array([tb_x0 - m, tb_x1 + m, tb_x0 - m, tb_x1 + m])
@@ -1542,6 +1569,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             z_ = dem_patch_z(px_.ravel(), py_.ravel(), np.asarray(dem_unpatched_at(px_, py_), float).ravel(), PATCH_)
             return z_.reshape(np.shape(px)) if np.ndim(px) else float(z_[0])
 
+    stage("road profile")
     # ---- 3. road height profile
     z_raw = dem_at(x, y)
     zr = gauss_closed(z_raw, SMOOTH_Z / step)
@@ -1691,6 +1719,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
     zb = np.r_[zr, zr]
     nB = 2 * N
 
+    stage("detail prep, streets")
     # ---- detail prep: the detailed stretch and its OSM data are needed before the terrain (ditches)
     det_prep = None
     if DETAIL:
@@ -1959,6 +1988,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         log("ditches: %.1f km of roadside ditch (%d OSM ditches used, %d culverts at side roads)" %
             (dstats["ditch_km"], dstats["osm_ditches"], dstats["culverts"]))
 
+    stage("land use")
     # ---- real land use (OSM): raster for the terrain materials, crops and open-land vegetation
     lu, lu_data = None, None
     if LANDUSE:
@@ -2076,6 +2106,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             traceback.print_exc()
             lu = None
 
+    stage("terrain and street network")
     # ---- 5. terrain points
     ring = []
     sub = max(1, int(round(RING_STEP / step)))
@@ -2787,6 +2818,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
     cik = cik[okt]
     log("terrain triangles kept: %d" % len(tri))
 
+    stage("terrain classes")
     # ---- terrain surface classes: 0 grass, 1 forest, 2 rock
     V3 = np.c_[ov, vz][tri]                                   # (K,3,3), real elevations
     cen = V3.mean(axis=1)
@@ -2992,6 +3024,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         base = int(TC.T["world_base"])
     log("elevation base removed from Z: %d m" % base)
 
+    stage("Blender scene")
     # ---- 6. Blender scene
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
@@ -3310,6 +3343,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         except Exception as e:  # noqa
             log("footprint skipped:", e)
 
+    stage("horizon")
     # ---- the hills on the horizon (trackcfg "backdrop_km": Somló, the Kab-hegy, the Bakony ridges): a coarse ground
     #      mesh out to that radius, drawn only, cut away under the built terrain and sunk below its edge
     if TC.T.get("backdrop_km"):
@@ -3451,6 +3485,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             log("backdrop skipped:", e)
             traceback.print_exc()
 
+    stage("houses and roadside detail")
     # ---- village and roadside detail on one stretch (OpenStreetMap; detail_build.py)
     extra_trees = []
     det_kn5_mats = {}
@@ -3485,7 +3520,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                        tex_road_len=TEX_ROAD_LEN,
                        house_colors=load_json(os.path.join(CACHE_DIR, "house_colors.json")) if HOUSE_COLOURS_FROM_PHOTOS else None, railway=det_prep.get("railway"), base=base,
                        landmarks=load_json(os.path.join(CACHE_DIR, "landmarks.json")),
-                       town_extras=bool(TC.T.get("town_extras")), track_cfg=TC.T, streets=S_st, water=WAT,
+                       town_extras=bool(TC.T.get("town_extras")), track_cfg=TC.T, streets=S_st, water=WAT, lu=lu,
                        near_loop=lambda P_: nearest_many(kd, np.asarray(P_, float)),
                        area_elements=((load_json(os.path.join(CACHE_DIR, "osm_area.json")) or {}).get("elements")
                                       if TC.T.get("town_extras") else None),
@@ -3596,6 +3631,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             log("DETAIL step failed:", e)
             traceback.print_exc()
 
+    stage("shoulders")
     # ---- pale limestone gravel shoulder along both road edges (shoulder.py)
     if SHOULDER and TC.T.get("shoulder", True):
         try:
@@ -3691,6 +3727,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             log("SHOULDER failed:", e)
             traceback.print_exc()
 
+    stage("fields and shrubs")
     # ---- open-land vegetation and crop rows from the real land use
     if lu is not None:
         try:
@@ -3839,6 +3876,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         extra_trees = [t_ for t_, b_ in zip(extra_trees, bad_) if not b_]
         log("railway: %d trees / bushes moved off the line" % int(bad_.sum()))
 
+    stage("trees")
     # ---- trees (forest triangles only, standing on the real terrain mesh)
     sprites = {}
     if TREES and (tcls == 1).any():
@@ -4303,6 +4341,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
     ref = bpy.data.objects.new("ref_centerline", cu)
     scene.collection.objects.link(ref)
 
+    stage("start places")
     # ---- 7. AC empties
     # Real Kunos tracks: the empty's local Z axis points in the driving direction and local Y up.
     # Blender's FBX exporter pre-multiplies the Y-up conversion, so the same holds here: local Z = forward,
@@ -4495,6 +4534,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                             r3.view_location = (cx0, cy0, 0.0)
                             r3.view_distance = ext * 1.2
 
+    stage("save and export")
     # ---- save / export
     os.makedirs(OUT_DIR, exist_ok=True)
     blend = os.path.join(OUT_DIR, OUT_NAME + ".blend")
@@ -4523,6 +4563,49 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                                                    int(df_.get("inset_cells", 1)), log=log)
             if TC.T.get("seam"):
                 kn5_records[:] = clip_to_seam(kn5_records, TC.T["seam"], to_m, ox, oy, log=log)
+            FIT_ = None
+            if TC.T.get("fit_to"):
+                # v98: the heights of the regions already built, where this one touches them (seam_fit.py)
+                import seam_fit
+                fp_ = [os.path.join(HERE, p_) for p_ in TC.T["fit_to"]]
+                for p_ in fp_:
+                    if not os.path.exists(p_):
+                        log("seam fit: %s missing" % p_)
+                FIT_ = seam_fit.fit(kn5_records, [p_ for p_ in fp_ if os.path.exists(p_)], log=log)
+                if FIT_ is not None:
+                    FIT_.apply(kn5_records, log=log)
+                    kn5_dummies[:] = seam_fit.move_dummies(FIT_, kn5_dummies)
+                    for k_ in layout_dummies:
+                        layout_dummies[k_] = layout_dummies[k_][:2] + (seam_fit.move_dummies(FIT_, layout_dummies[k_][2]),)
+                    zrb = np.asarray(zrb, float) + FIT_(np.c_[x, y])
+                    if touge_path is not None:
+                        touge_path["P"] = np.array(touge_path["P"], float)
+                        touge_path["P"][:, 2] += FIT_(touge_path["P"][:, :2])
+            if TC.T.get("fit_to"):
+                try:
+                    import seam_fill                         # v98: no holes in the ground along the seams
+                    fr_ = seam_fill.patch(kn5_records, [os.path.join(HERE, p_) for p_ in TC.T["fit_to"]
+                                                        if os.path.exists(os.path.join(HERE, p_))], "99GRASS900", log=log)
+                    if fr_ is not None:
+                        kn5_records.append(fr_)
+                    fr_ = seam_fill.curtain(kn5_records, [os.path.join(HERE, p_) for p_ in TC.T["fit_to"]
+                                                          if os.path.exists(os.path.join(HERE, p_))], "TERRAIN_SKIRT", log=log)
+                    if fr_ is not None:
+                        kn5_records.append(fr_)
+                except Exception as e:  # noqa
+                    import traceback
+                    log("seam fill failed:", e)
+                    traceback.print_exc()
+            try:
+                stage("clearing the roads")
+                import road_clear                            # v98: no ground, bushes or trees in the carriageways
+                road_clear.clear(kn5_records, log=log)
+                kn5_records[:] = [r_ for r_ in kn5_records if len(r_["F"])]
+            except Exception as e:  # noqa
+                import traceback
+                log("road clear failed:", e)
+                traceback.print_exc()
+            stage("kn5 file")
             ac_package.write_kn5_file(os.path.join(ac_dir, kn5_name + ".kn5"), "FBX: %s.fbx" % OUT_NAME, kn5_records,
                                       kn5_dummies, TEX_DIR, os.path.join(CACHE_DIR, "dds"), sprite_names, log=log,
                                       extra_mats=dict(det_kn5_mats, **lu_kn5_mats))
@@ -4531,11 +4614,13 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             if layout_dummies:
                 # one more layout from the first start: AI on the right-hand lane at the speed limits ("traffic")
                 first_ = next(iter(layout_dummies.values()))
+                stage("layouts")
                 tr_slug = "%02d_traffic" % (len(layout_dummies) + 1)
                 layout_dummies[tr_slug] = (first_[0] + " traffic", first_[1], first_[2])
                 write_layouts(ac_dir, kn5_name, layout_dummies, x, y, zrb, length, "anticlockwise" if loop_area > 0
                               else "clockwise", ac_package)
                 try:
+                    stage("AI lines and maps")
                     cap_ = np.full(N, 90.0 / 3.6)
                     for pl_ in load_json(os.path.join(CACHE_DIR, "places_near_loop.json")) or []:
                         tx_, ty_ = to_m.transform(pl_["lon"], pl_["lat"])
@@ -4559,6 +4644,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                     traceback.print_exc()
                 try:
                     # Custom Shaders Patch "Traffic" mode: lanes on every street and the loop road (traffic_csp.py)
+                    stage("traffic lanes")
                     import traffic_csp as _TCSP
                     import streets as _ST3
                     cap2_ = np.full(N, 90.0 / 3.6)
@@ -4568,7 +4654,8 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                     _TCSP.write([os.path.join(ac_dir, s_, "data", "traffic.json") for s_ in layout_dummies], S_st,
                                 dict(x=x, y=y, z=zrb, hw=hwv if hwv is not None else np.full(N, hw), cap=cap2_, base=base,
                                      near=lambda P_: nearest_many(kd, np.asarray(P_, float))),
-                                (lambda P_: _ST3._z_fill(S_st, np.asarray(P_, float)) - base + 0.05) if S_st else None,
+                                (lambda P_: _ST3._z_fill(S_st, np.asarray(P_, float)) - base + 0.05 +
+                                 (FIT_(np.asarray(P_, float)) if FIT_ is not None else 0.0)) if S_st else None,
                                 log=log)
                 except Exception as e:  # noqa
                     import traceback
@@ -4613,6 +4700,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             log("exported FBX to ac_track/ (%d texture files copied)" % n_copied)
         except Exception as e:  # noqa
             log("FBX export failed:", e)
+    stage_table()
     log("done in %.0f s" % (time.time() - t_start))
 
 

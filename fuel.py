@@ -277,6 +277,10 @@ class _Site:
         y = 112 * BR.index(brand)
         for k in range(4):
             p0, p1 = R[k], R[(k + 1) % 4]
+            if self.s.get("plain"):                                               # an unbranded canopy: no word, no stripe
+                self.cq([(p0[0], p0[1], z0), (p1[0], p1[1], z0), (p1[0], p1[1], z0 + h), (p0[0], p0[1], z0 + h)], "white")
+                self.cq([(p1[0], p1[1], z0 + h - .25), (p0[0], p0[1], z0 + h - .25), (p0[0], p0[1], z0 + h), (p1[0], p1[1], z0 + h)], "light")
+                continue
             L = float(np.hypot(*(p1 - p0)))
             t = (p1 - p0) / L
             s, first = 0.0, True
@@ -310,7 +314,8 @@ class _Site:
         """one dispenser: displays on both long sides, nozzles, hoses, the brand's crest on top"""
         i = BR.index(brand)
         col = {"mol": "panel", "shell": "white"}.get(brand, "light")
-        self.box(q, z, (1.05, .52, 1.95), yaw, col, "phys", front=_uv(168 * i, 1664, 168 * i + 168, 2048, 3))
+        self.box(q, z, (1.05, .52, 1.95), yaw, col, "phys",
+                 front=None if self.s.get("plain") else _uv(168 * i, 1664, 168 * i + 168, 2048, 3))
         self.box(q, z + 1.95, (1.12, .58, .16), yaw, ACC.get(brand, "yellow"))
         u, v = _axes(yaw)
         for sg in (-1, 1):
@@ -515,7 +520,8 @@ class _Site:
             z = self.z(q)
             self.box(q, z - .4, (4.2, 2.6, 2.9), a, "grey", "phys")
             self.box(q, z + 2.5, (4.5, 2.9, .22), a, "dark", bottom=True)
-        self.pylon(_pt(n, s["pylon"][0]), math.radians(s["pylon"][1]), brand)
+        if not s.get("plain"):
+            self.pylon(_pt(n, s["pylon"][0]), math.radians(s["pylon"][1]), brand)
         # along the rim: lamps, air and vacuum posts; manholes of the tanks
         P = polys(n)[0]
         spots, used, k = [], [], 0

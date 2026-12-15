@@ -25,7 +25,6 @@ import numpy as np
 PAD = 100.0            # Kunos use 350 m; the AI only needs the grid near the road, and every cell costs 44 bytes
 CELL = 10.0
 NEAR = 10
-FAR = float("inf")     # (250 would shrink the files 2.5x, but every Kunos file has 10 per cell: not risked)
 
 
 def to_ac(P):
@@ -62,10 +61,38 @@ def speeds(x, y, z, closed=True, a_lat=6.0, a_brake=6.0, a_acc=2.8, v_max=50.0, 
     return v, kappa, sgn
 
 
-def write_ai(path, P_scene, half_l, half_r, v, kappa, turn, log=print):
-    """P_scene (n, 3) Blender scene coordinates of the AI line (closed loop, in driving order);
-    half_l / half_r (n,): metres from the line to the left / right road edge"""
+def nearest_grid(P_scene):
+    """the spatial grid of one closed line: (W, H, (W * H, NEAR) point indices sorted by distance from the cell centre).
+    Every layout is the same loop started elsewhere, so this is made once per line and write_ai renumbers it (v98:
+    it took 1.5 min in each of the Bakony's 16 layouts)"""
     from mathutils import kdtree
+    P = to_ac(P_scene)
+    n = len(P)
+    mn, mx, W, H = _bounds(P)
+    kd = kdtree.KDTree(n)
+    for k in range(n):
+        kd.insert((P[k, 0], P[k, 2], 0.0), k)
+    kd.balance()
+    out = np.empty((W * H, NEAR), np.int32)
+    q = 0
+    for i in range(W):
+        px = mn[0] + (i + 0.5) * CELL
+        for j in range(H):
+            out[q] = [h[1] for h in kd.find_n((px, mn[1] + (j + 0.5) * CELL, 0.0), NEAR)]
+            q += 1
+    return W, H, out
+
+
+def _bounds(P):
+    mn = np.array([P[:, 0].min() - PAD, P[:, 2].min() - PAD])
+    mx = np.array([P[:, 0].max() + PAD, P[:, 2].max() + PAD])
+    return mn, mx, int((mx[0] - mn[0]) // CELL), int((mx[1] - mn[1]) // CELL)
+
+
+def write_ai(path, P_scene, half_l, half_r, v, kappa, turn, log=print, grid=None, start=0):
+    """grid: nearest_grid() of the same closed line before it was rolled to begin at its point `start` (None: made here)
+    P_scene (n, 3) Blender scene coordinates of the AI line (closed loop, in driving order);
+    half_l / half_r (n,): metres from the line to the left / right road edge"""
     P = to_ac(P_scene)
     n = len(P)
     nxt = np.roll(P, -1, 0)
@@ -92,33 +119,25 @@ def write_ai(path, P_scene, half_l, half_r, v, kappa, turn, log=print):
         out += struct.pack("<18f", v[k], gas[k], brake[k], 0.0, radius[k], half_l[k], half_r[k], 0.0,
                            1.0 if turn[k] >= 0 else -1.0, nrm[k, 0], nrm[k, 1], nrm[k, 2], seg[k],
                            fwd[k, 0], fwd[k, 1], fwd[k, 2], 0.0, fwd[k, 1])
-    # spatial grid
-    mn = np.array([P[:, 0].min() - PAD, P[:, 2].min() - PAD])
-    mx = np.array([P[:, 0].max() + PAD, P[:, 2].max() + PAD])
-    W = int((mx[0] - mn[0]) // CELL)
-    H = int((mx[1] - mn[1]) // CELL)
+    # spatial grid: every cell lists its 10 nearest points (count + indices, sorted by distance), as Kunos write it
+    if grid is None:
+        grid, start = nearest_grid(P_scene), 0
+    W, H, near = grid
+    mn, mx, W_, H_ = _bounds(P)
+    if (W, H) != (W_, H_):
+        raise ValueError("the AI grid belongs to another line: %s cells, the line needs %s" % ((W, H), (W_, H_)))
     out += struct.pack("<i3f3fifi", 1, mx[0], 0.0, mx[1], mn[0], 0.0, mn[1], NEAR, CELL, W)
-    kd = kdtree.KDTree(n)
-    for k in range(n):
-        kd.insert((P[k, 0], P[k, 2], 0.0), k)
-    kd.balance()
-    # every cell lists its nearest points (count + indices, sorted by distance). Kunos write 10 everywhere; the count
-    # is stored per cell, so cells more than FAR m from the line (no car is ever there) keep just the nearest one -
-    # that takes a 10 km wide loop's file from ~30 MB to ~12 MB
-    for i in range(W):
-        px = mn[0] + (i + 0.5) * CELL
-        col = bytearray(struct.pack("<i", H))
-        for j in range(H):
-            pz = mn[1] + (j + 0.5) * CELL
-            hits = kd.find_n((px, pz, 0.0), NEAR)
-            if hits[0][2] > FAR:
-                col += struct.pack("<ii", 1, hits[0][1])
-            else:
-                col += struct.pack("<i%di" % NEAR, NEAR, *[h[1] for h in hits])
-        out += col
+    size = len(out)
     with open(path, "wb") as f:
         f.write(out)
-    return len(out)
+        for i in range(W):
+            col = np.empty((H, 1 + NEAR), "<i4")
+            col[:, 0] = NEAR
+            col[:, 1:] = (near[i * H:(i + 1) * H] - start) % n
+            f.write(struct.pack("<i", H))
+            f.write(col.tobytes())
+            size += 4 + col.nbytes
+    return size
 
 
 def read_ai(path):

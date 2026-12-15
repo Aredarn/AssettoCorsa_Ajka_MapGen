@@ -114,3 +114,9 @@ SITES = {
               (1150, 990), (1010, 970), (900, 900), (830, 893), (460, 898), (420, 920), (385, 970)],
         canopy=((655, 842), 17.0, 8.0, -2), rows=(0.0,), shop=((768, 752), 16.0, 8.0, -2, -1), pylon=((930, 905), -2)),
 }
+
+try:                                                    # the north ring's stations: a SITES dict of the same form
+    from papa_fuel import SITES as _PAPA
+    SITES.update(_PAPA)
+except ImportError:
+    pass

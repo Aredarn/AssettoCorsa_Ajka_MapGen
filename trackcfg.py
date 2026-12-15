@@ -57,9 +57,11 @@ TRACKS = {
         world_base=145,                                          # = Ajka v85's elevation base (m taken off Z)
         # where it meets Ajka (Herend, built by both): only east of lon 17.762 between these latitudes
         seam=dict(lon=17.762, lat_from=47.10, lat_to=47.16, keep="east"),
+        # v98: this region's heights bend onto Ajka's where they meet (seam_fit.py); Ajka is built first
+        fit_to=["out_ajka/ac_track/ajka_devecser_scenery.kn5"], footprint_out=True,
         dem_lidar=("../cache_ajka/lechner/Veszprem_DTM_25m_opendata_V1.tif", 23700),
         canopy_correction=False,
-        width_scale=1.45,
+        width_scale=1.2,
         profile_lambda=500.0, profile_pre_sigma=20.0, street_lambda=400.0,
         # open world: the villages on the loop whole, the Harskut connector; terrain 500 m from the loop (the county
         # tier fills in beyond it; Ajka has 1000 m - the Bakony loop is 81 km, three times Ajka's, so RAM / size)
@@ -89,8 +91,9 @@ TRACKS = {
         town_centres=[], extra_osm=[],
         world_origin=(689700.0, 5220500.0), world_base=145,
         defer_to=[dict(footprint="../cache_ajka/terrain_footprint.npz", inset_cells=1)],
+        fit_to=["out_ajka/ac_track/ajka_devecser_scenery.kn5"], footprint_out=True,
         dem_lidar=("../cache_ajka/lechner/Veszprem_DTM_25m_opendata_V1.tif", 23700),
-        canopy_correction=False, width_scale=1.45, shoulder=False,
+        canopy_correction=False, width_scale=1.2, shoulder=False,
         profile_lambda=500.0, profile_pre_sigma=20.0, street_lambda=400.0,
         open_streets=True, terrain_radius=400.0,
         open_areas=["south_ring_corridor.json"],
@@ -157,8 +160,9 @@ TRACKS = {
         # (east_corridor.json: road lines 70 m wide + round village areas). Between the villages: country roads
         # with the woods of the tree cover 200 m either side
         # kerbs and footpaths: Ajka (its whole boundary), Devecser, Herend; the villages have grass / gravel edges
-        # every carriageway wider by this factor (the driver, v84: "the roads are ~1.1 cars wide, 1.5-1.7 are wanted")
-        width_scale=1.45,
+        # every carriageway wider by this factor (the driver, v84: "the roads are ~1.1 cars wide, 1.5-1.7 are wanted",
+        # then 1.45; 1.2 since v98, again the driver's word)
+        width_scale=1.2,
         kerb_towns=dict(files=["ajka_boundary.json"], circles=[(17.4364, 47.1041, 1300.0), (17.75138, 47.13426, 1060.0)]),
         # no pale limestone shoulder (that was road 8301 in the Bakony): here the grass meets the asphalt (Mapillary)
         shoulder=False,
@@ -187,7 +191,7 @@ TRACKS = {
                       243268437, 371609578, 816800192, 1507392427, 816800193, 816800194),
         # gravel, not asphalt, and narrow: the spoil-heap road and tracks (aerial photo: pale gravel 3.5-4.5 m)
         gravel_ways=(243268437, 371609578, 816800192, 1507392427, 816800193, 816800194),
-        way_widths={243268437: 4.5, 371609578: 3.6, 816800192: 3.6, 1507392427: 3.4, 816800193: 3.6, 816800194: 3.6},
+        way_widths={155338924: 5.0, 243268437: 4.5, 371609578: 3.6, 816800192: 3.6, 1507392427: 3.4, 816800193: 3.6, 816800194: 3.6},
         # the spoil heaps: the 30 m Terrarium data has them 4-8 m high; Copernicus GLO-30 (TanDEM-X) 20-35 m with
         # slopes near 50 % - its heights inside the OSM outlines, the relief over the hillside x1.4 (the 30 m data
         # rounds a narrow heap off and the woods round it lift the ground; the driver: "brutally steep")
@@ -292,10 +296,16 @@ TRACKS = {
                 ("Bakonygyepes", 47.134115, 17.546780), ("Ajka Fo ut", 47.116847, 17.546708)],
     ),
 }
+if NAME == "papa":                                  # the north ring (its entry is kept in papa_cfg.py): built last
+    import papa_cfg
+    TRACKS["papa"] = dict(papa_cfg.ENTRY,
+                          defer_to=[dict(footprint="../cache_ajka/terrain_footprint.npz", inset_cells=1),
+                                    dict(footprint="../cache_ajka_ext/terrain_footprint.npz", inset_cells=1)],
+                          fit_to=["out_ajka/ac_track/ajka_devecser_scenery.kn5", "out_ajka_ext/ac_track/ajka_ext_scenery.kn5"])
 if NAME not in TRACKS:
     raise SystemExit("unknown TRACK %r (have: %s)" % (NAME, ", ".join(TRACKS)))
 T = TRACKS[NAME]
-if NAME in ("ajka", "bakony2", "ajka_ext"):          # v91: the real fuel stations of this region (fuel.py)
+if NAME in ("ajka", "bakony2", "ajka_ext", "papa"):          # v91: the real fuel stations of this region (fuel.py)
     T["fuel_stations"] = NAME
 # the projected frame of the map (metres) and its country: UTM 33N / Hungary unless the map says otherwise
 CRS = int(T.get("crs", 32633))

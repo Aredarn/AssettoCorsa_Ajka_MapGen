@@ -122,8 +122,8 @@ def km_stones(B):
                 continue
             zg = B.ground(qx, qy)
             yaw = math.atan2(ty, tx)
-            B.g.box("det_wall_white", (qx, qy, zg - 0.1), (0.22, 0.16, 0.78), yaw=yaw, tile=0.8)
-            B.g.box("det_red_brick", (qx, qy, zg + 0.68), (0.23, 0.17, 0.12), yaw=yaw, tile=0.5)
+            B.g.box("det_wall_white", (qx, qy, zg - 0.1), (0.2, 0.34, 0.95), yaw=yaw, tile=0.8)
+            B.g.box("det_red_brick", (qx, qy, zg + 0.85), (0.22, 0.36, 0.14), yaw=yaw, tile=0.5)
             have.append((x, y))
             n += 1
     B.notes["km_stones"] = n

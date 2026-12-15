@@ -2,6 +2,7 @@
 
 One entry per map build (newest first); the code of the latest build is in the repository, the maps are the GitHub releases.
 
+- **v98** (2026-12-15 16:33): Road width 1.2, region seams levelled and holes patched (seam_fit.py, seam_fill.py), road_clear.py, streets held to the LiDAR model, Poppe road and other paved tracks, Tosok church, new hospital, roadside objects (roadside98.py), AI grid made once (21 min faster Bakony build), stage timing. Not installed; its zips were overwritten by v99.
 - **v97** (2026-12-13 05:53): Ajka v97 = v93 roads (no-overtaking lines, bus stops, km stones) + v94 vertex welding + v95 buildings off the carriageway + traffic speed roles (traffic_csp.py). Installed in the game, not yet driven; the kn5 and AI files are LZX-compressed in the installed copy.
 - **v95** (2026-12-13 03:51): Houses on streets pushed or shrunk off the carriageway instead of dropped (1795 kept), flat roofs on L/U blocks, church door pilaster fix. Not installed.
 - **v94** (2026-12-13 01:53): kn5 vertex welding of bit-identical vertices (kn5_writer.py): only about 17 MB smaller than v93, no visual change. Not installed.

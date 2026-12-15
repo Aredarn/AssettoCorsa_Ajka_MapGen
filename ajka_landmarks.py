@@ -15,7 +15,9 @@ SPECS = {
     276220372: dict(kind="gallery", levels=10, name="Savhaz"),
     276220373: dict(kind="office", levels=6, tile="lm_office", name="Varosi Onkormanyzat"),
     172545054: dict(kind="school", levels=2, name="Kossuth epulet"),
-    268943874: dict(kind="office", levels=8, tile="lm_hosp", stair=True, name="korhaz fo"),
+    268943874: dict(kind="hospital", levels=8, name="korhaz fo"),
+    # Tosokberend, Szent Istvan ut: Szent Istvan kiraly church (v98, the driver: "missing"; the widened streets had pushed it out)
+    173818086: dict(kind="berend", name="Szent Istvan kiraly templom"),
     268943903: dict(kind="office", levels=4, tile="lm_hosp"),
     268943982: dict(kind="office", levels=4, tile="lm_hosp"),
     268944008: dict(kind="office", levels=3, tile="lm_hosp"),
@@ -69,7 +71,7 @@ TIMBER_STACKS = [(4590.0, 4601.0, -1852.0, -1897.0, 6.0, 3.4), (4615.0, 4625.0, 
                  (4634.0, 4662.0, -1851.0, -1867.0, 5.0, 3.2), (4637.0, 4655.0, -1880.0, -1896.0, 5.0, 3.4),
                  (4528.0, 4540.0, -1880.0, -1925.0, 5.5, 3.4)]                     # local x, y (the H on the hospital lawn, aerial photo)
 KISPIAC = 1007405895
-MATS = ["lm_gallery", "lm_office", "lm_hosp", "lm_school", "lm_silver", "lm_mcd_dark", "lm_mcd_wood", "lm_red",
+MATS = ["lm_hosp2", "lm_hosp0", "lm_hosp_low", "lm_gallery", "lm_office", "lm_hosp", "lm_school", "lm_silver", "lm_mcd_dark", "lm_mcd_wood", "lm_red",
         "lm_yellow", "lm_helipad", "lm_vmk", "lm_brick", "lm_glass", "lm_roof_brown", "lm_parapet", "beacon_red",
         "lm_timber", "lm_porch", "lm_coop", "lm_planks"]
 
@@ -147,7 +149,8 @@ def build_building(B, osm_id, P, tags):
         if sp["kind"] == "levels":
             return False                                  # (only the storeys: handled by tags())
         fn = {"gallery": _gallery, "office": _office, "school": _school, "vault": _vault, "mcd": _mcd,
-              "busstation": _busstation, "canopy": _canopy, "shop": _shop, "kaszino": _kaszino}[sp["kind"]]
+              "busstation": _busstation, "canopy": _canopy, "shop": _shop, "kaszino": _kaszino,
+              "hospital": _hospital, "berend": _berend_church}[sp["kind"]]
     except KeyError:
         return False
     ok = fn(B, P, sp)
@@ -201,6 +204,156 @@ def _office(B, P, sp):
         B.g.box("det_lm_glass", (q[0], q[1], floor), (6.0, 8.0, top - floor + 3.0), yaw=th)
         # rooftop plant room
         B.g.box("det_lm_parapet", (c[0], c[1], top), (min(2 * a, 18.0), min(2 * b, 9.0), 3.0), yaw=th)
+    return True
+
+
+def _hospital(B, P, sp):
+    """the Magyar Imre hospital (Street View + aerial photo): a three-armed star of ground floor + 7 with long green and
+    white bands, plain white gable ends with a red-brown open escape stair on two of them; low annexes at the west end
+    and between the north arms, a two-storey beige block in the east yard. Before v98 the whole outline, annexes and
+    all, stood eight storeys high."""
+    # metres from 47.1113, 17.5653 (the points are the OSM outline's own corners): local frame from the outline itself
+    ref = np.array([[-31, 26], [-1, 23], [11, 37], [0, 45], [17, 64], [27, 56], [31, 53], [34, 58], [37, 56], [34, 51], [38, 47],
+                    [19, 25], [25, 7], [35, 11], [48, -21], [29, -28], [27, -22], [21, -24], [11, 4], [-28, 9], [-28, 6],
+                    [-25, -2], [-36, -5], [-41, 11], [-40, 17], [-37, 18], [-36, 21], [-31, 21]], float)
+    off = (P.min(0) + P.max(0)) / 2 - (ref.min(0) + ref.max(0)) / 2
+    Q = lambda L: _ccw(np.array(L, float) + off)          # noqa: E731
+    star = Q([(-28, 9), (11, 4), (21, -24), (29, -28), (48, -21), (35, 11), (25, 7), (19, 25), (38, 47), (31, 53), (27, 56),
+              (11, 37), (-1, 23), (-31, 26)])
+    z_lo, floor = _ground(B, star)
+    fh = 3.3
+    top = floor + 0.3 + sp["levels"] * fh
+    n = len(star)
+    gables = [off + g for g in (np.array([-29.5, 17.5]), np.array([38.5, -24.5]), np.array([32.5, 51.5]))]
+    for k in range(n):
+        p0, p1 = star[k], star[(k + 1) % n]
+        m = (p0 + p1) / 2
+        _wall(B, p0, p1, z_lo, floor + 0.3, "det_socle", 2.7, 2.7, "phys")
+        if min(float(np.hypot(*(m - g))) for g in gables) < 7.0:
+            _wall(B, p0, p1, floor + 0.3, top, "det_lm_hosp0", 3.6, fh, "phys")
+        else:
+            _wall(B, p0, p1, floor + 0.3, floor + 0.3 + fh, "det_lm_hosp", 3.6, fh, "phys")
+            _wall(B, p0, p1, floor + 0.3 + fh, top, "det_lm_hosp2", 3.6, fh, "phys")
+        _wall(B, p0, p1, top, top + 0.9, "det_lm_parapet", 3.0, 3.0, "vis")
+    _cap(B, star, top + 0.15, "det_concrete")
+    c0 = off + np.array([15.0, 18.0])
+    B.g.box("det_lm_hosp0", (c0[0], c0[1], top), (16.0, 9.0, 3.2), yaw=0.9)                  # lift machinery
+    # the escape stairs: flights zigzagging between landings, red-brown, outside two gable ends
+    for a, b in (((-31, 26), (-28, 9)), ((29, -28), (48, -21))):
+        a, b = np.array(a, float) + off, np.array(b, float) + off
+        d = (b - a) / float(np.hypot(*(b - a)))
+        o = np.array([d[1], -d[0]])
+        if (o @ ((a + b) / 2 - star.mean(0))) < 0:
+            o = -o
+        mid, yaw = (a + b) / 2 + o * 1.5, math.atan2(d[1], d[0])
+        for f in range(1, sp["levels"]):
+            zf = floor + 0.3 + f * fh
+            B.g.box("det_lm_porch", (mid[0], mid[1], zf - 0.16), (6.4, 2.8, 0.16), yaw=yaw)
+            for s, e in ((mid - d * 3.2 + o * 1.4, mid + d * 3.2 + o * 1.4), (mid - d * 3.2 - o * 1.3, mid - d * 3.2 + o * 1.4),
+                         (mid + d * 3.2 + o * 1.4, mid + d * 3.2 - o * 1.3)):
+                _wall(B, s, e, zf, zf + 1.0, "det_lm_porch", 2.0, 2.0, "vis")
+                _wall(B, e, s, zf, zf + 1.0, "det_lm_porch", 2.0, 2.0, "vis")
+        for s in (-3.1, 3.1):
+            q = mid + d * s + o * 1.3
+            B.g.box("det_lm_porch", (q[0], q[1], z_lo), (0.25, 0.25, top - z_lo), yaw=yaw)
+    # the low parts
+    for L, lv, tile in (([(-41, 11), (-36, -5), (-25, -2), (-28, 9), (-31, 21), (-37, 18)], 1, "lm_hosp_low"),
+                        ([(0, 45), (17, 64), (27, 56), (11, 37)], 2, "lm_hosp"),
+                        ([(53, 8), (60, 10.5), (70, -17), (63, -20)], 2, "lm_hosp_low")):
+        q = Q(L)
+        if min(B.road_dist(float(x), float(y)) for x, y in q) < B.hw + 0.3 and lv == 2 and L[0][0] == 53:
+            q = q + np.array([2.0, 0.8])
+        zl, fl = _ground(B, q)
+        _prism(B, q, zl, fl, fl + 0.3 + lv * 3.6, "det_" + tile, 3.6, 3.6)
+    return True
+
+
+def _berend_church(B, P, sp):
+    """the Roman Catholic church of Tosokberend (Street View, July 2021): white baroque, a cruciform nave under a brown
+    hipped roof, red plinth, a three-stage tower in the middle of the front with the door, a clock, louvred bell
+    openings and a dark bulbous helm with a gold cross"""
+    import bld as BD
+    z_lo, floor = _ground(B, P)
+    eave = floor + 10.4
+    n = len(P)
+    cen = P.mean(0)
+    A = BD.Acc()
+    for k in range(n):
+        p0, p1 = P[k], P[(k + 1) % n]
+        L = float(np.hypot(*(p1 - p0)))
+        _wall(B, p0, p1, z_lo, floor + 0.7, "det_lm_porch", 2.0, 2.0, "phys")
+        _wall(B, p0, p1, floor + 0.7, eave, "det_wall_white", 3.0, 3.0, "phys")
+        if L > 4.0:
+            BD.church_wall(A, p0, (p1 - p0) / L, L, floor, eave, True)
+    # the front: the edge furthest to the south-east; the axis runs back from it
+    mids = [(P[k] + P[(k + 1) % n]) / 2 for k in range(n)]
+    k = int(np.argmax([float((m - cen) @ np.array([0.63, -0.77])) for m in mids]))
+    d = P[(k + 1) % n] - P[k]
+    d = d / float(np.hypot(*d))
+    o = np.array([d[1], -d[0]])                           # out of the front, towards the street
+    th = math.atan2(o[1], o[0])
+    t = (P - mids[k]) @ o
+    half = 0.5 * float(np.hypot(*(P[(k + 1) % n] - P[k])))
+    back = float(t.min())
+    _hip(B, mids[k] + o * back / 2, th, -back / 2, half, eave, 40.0, 0.5, "det_lm_roof_brown")
+    s = (P - mids[k]) @ d
+    wide = [i for i in range(n) if abs(s[i]) > half + 1.5]
+    if wide:
+        u0, u1 = float(min(t[i] for i in wide)), float(max(t[i] for i in wide))
+        s0, s1 = float(s.min()), float(s.max())
+        _hip(B, mids[k] + o * (u0 + u1) / 2 + d * (s0 + s1) / 2, th + math.pi / 2, (s1 - s0) / 2, (u1 - u0) / 2, eave, 37.0, 0.5,
+             "det_lm_roof_brown")
+    # the tower, a third of it in front of the facade
+    c = mids[k] - o * 1.6
+    z = floor
+    for i, (side, h) in enumerate(((6.4, 14.0), (5.6, 6.6), (4.9, 6.6))):
+        B.g.box("det_wall_white", (c[0], c[1], z - (0.5 if i == 0 else 0.0)), (side, side, h + (0.5 if i == 0 else 0.0)), yaw=th, tile=1.0,
+                group="phys" if i == 0 else "far")
+        B.g.box("det_wall_white", (c[0], c[1], z + h - 0.35), (side + 0.9, side + 0.9, 0.35), yaw=th, tile=1.0)
+        for j in range(4):
+            a_ = th + j * math.pi / 2
+            nn = np.array([math.cos(a_), math.sin(a_)])
+            dd = np.array([-nn[1], nn[0]])
+            fr = BD.Fr(c + nn * side / 2 - dd * side / 2, dd)
+            m = side / 2
+            for q in (.35, side - .35):
+                fr.box(A, "white", q - .35, q + .35, 0, .14, z + .6, z + h - .4, "flr")
+            if i == 0:
+                fr.box(A, "white", -.1, side + .1, 0, .2, z + .5, z + .75, "ft")
+                if j == 0:
+                    fr.q(A, "d_church", m - 1.0, m + 1.0, z - .02, z + 3.2, .06)
+                    fr.box(A, "white", m - 1.6, m + 1.6, 0, .35, z + 3.6, z + 3.85, "ftb")
+                if j != 2:
+                    fr.q(A, "w_church", m - .95, m + .95, z + 7.6, z + 11.2, .05)
+            elif i == 1:
+                fr.q(A, "w_attic", m - .7, m + .7, z + 2.6, z + 4.2, .05)
+            else:
+                fr.q(A, "louvre", m - .75, m + .75, z + 1.2, z + 4.2, .05)
+                fr.q(A, "clock", m - .75, m + .75, z + 4.55, z + 6.05, .06)
+        z += h
+    e = 2.75
+    R = []
+    for zz, r, sq in ((0, e, 1), (.7, e * .92, 0), (1.5, e * .78, 0), (2.2, e * .5, 0), (2.7, e * .42, 0), (3.6, e * .4, 0), (3.8, e * .5, 0),
+                      (4.8, e * .36, 0), (6.0, .05, 0)):
+        ring = []
+        for j in range(8):
+            a_ = (j - .5) * math.pi / 4
+            f = r / max(abs(math.cos(a_)), abs(math.sin(a_))) if sq else r * 1.06
+            ring.append((c[0] + f * math.cos(a_ + th), c[1] + f * math.sin(a_ + th), z + zz))
+        R.append(ring)
+    for q0, q1 in zip(R[:-1], R[1:]):
+        for j in range(8):
+            i = (j + 1) % 8
+            A.poly("slate", [q0[j], q0[i], q1[i], q1[j]])
+    zt = z + 6.0
+    X = lambda u, v: (c[0] + d[0] * u, c[1] + d[1] * u, v)  # noqa: E731
+    A.both("gold", [X(-.06, zt - .2), X(.06, zt - .2), X(.06, zt + 2.0), X(-.06, zt + 2.0)])
+    A.both("gold", [X(-.55, zt + 1.25), X(.55, zt + 1.25), X(.55, zt + 1.37), X(-.55, zt + 1.37)])
+    # steps before the door
+    q = c + o * (3.2 + 0.9)
+    B.g.box("det_concrete", (q[0], q[1], z_lo), (1.8, 4.2, floor - 0.05 - z_lo), yaw=th, group="phys")
+    A.flush(B.g, "far")
+    B.notes["churches_own"] = B.notes.get("churches_own", 0) + 1
     return True
 
 
@@ -779,6 +932,18 @@ def make_textures(tex_dir):
             d.rectangle((xx, 90, xx + 4, 200), fill=(200, 200, 198))
         d.rectangle((0, 196, S, 204), fill=(205, 205, 200))
         save(noise(im, 4), k)
+    # the hospital (v98): a light green spandrel, a white line, a ribbon of white-framed windows; plain white; beige low block
+    for k, wall, glass, sill in (("lm_hosp2", (150, 182, 150), (92, 112, 122), (240, 240, 238)), ("lm_hosp_low", (196, 188, 168), (70, 84, 94), (226, 222, 210))):
+        im = Image.new("RGB", (S, S), wall)
+        d = ImageDraw.Draw(im)
+        d.rectangle((0, 40, S, 176), fill=glass)
+        for xx in range(0, S, 64):
+            d.rectangle((xx, 40, xx + 9, 176), fill=(236, 236, 234))
+            if rng.random() < .5:
+                d.rectangle((xx + 9, 40, xx + 63, 40 + int(rng.integers(25, 80))), fill=(214, 216, 212))     # blinds
+        d.rectangle((0, 28, S, 42), fill=sill); d.rectangle((0, 174, S, 190), fill=sill)
+        save(noise(im, 4), k)
+    save(noise(Image.new("RGB", (128, 128), (232, 232, 228)), 5), "lm_hosp0")
     # school: yellow plaster, a tall window per 3.2 m bay
     im = Image.new("RGB", (S, S), (226, 186, 92))
     d = ImageDraw.Draw(im)

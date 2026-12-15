@@ -57,7 +57,7 @@ SMALL = ("det_sg_", "det_sign", "det_delineator", "det_door", "det_iron", "det_p
          "det_priority", "det_chevron", "det_warn", "det_limit", "det_busstop", "det_fence_picket", "det_xing", "det_andrew", "det_fs",
          "det_mud", "det_mly")
 MID = ("det_bld", "det_window", "det_wire", "det_fence", "det_paint", "det_kerb", "det_edge", "det_car", "det_lamp", "det_socle", "det_rail",
-       "det_glass", "crop_", "det_paver", "det_gravel", "det_track")
+       "det_glass", "crop_", "det_paver", "det_gravel", "det_track", "det_rs")
 
 
 def draw_distance(key, mat, V):

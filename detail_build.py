@@ -439,6 +439,9 @@ class DetailBuilder:
             mg_ = 1.3 if tags.get("source") == "microsoft" else 0.4
             if PL_.keep(tags):
                 mg_ = -0.6                                # its street is put where it is (places.patch)
+            is_church = kind in ("church", "chapel") or tags.get("amenity") == "place_of_worship"
+            if is_church:
+                mg_ = -0.6                                # v98: a church stays where it stands, the street goes round it
             hit = dmin < self.hw + mg_
             for k_ in range(len(P)):
                 if hit:
@@ -485,7 +488,7 @@ class DetailBuilder:
             kind = tags.get("building", "yes")
             # the roof of an L-shaped house is its bounding rectangle: not over a street lying in the L's corner
             rc_, ra_, rb_, rt_ = min_rect(P)
-            if dmin < self.hw + 14.0 and area < 0.93 * 4 * ra_ * rb_ and area < 600.0:
+            if dmin < self.hw + 14.0 and area < 0.93 * 4 * ra_ * rb_ and area < 600.0 and not is_church:
                 ct_, st2_ = math.cos(rt_), math.sin(rt_)
                 over_ = min(self.road_dist(float(rc_[0] + u_ * ra_ * ct_ - v_ * rb_ * st2_), float(rc_[1] + u_ * ra_ * st2_ + v_ * rb_ * ct_))
                             for u_ in np.linspace(-1, 1, 11) for v_ in np.linspace(-1, 1, 9))
@@ -2149,6 +2152,14 @@ def build(ctx, elements, mly_feats=None):
     B.crosses_memorials(data["items"])
     B.fences(data["fences"])
     B.garden_trees(data["buildings"], data["tree_rows"], data["tree_nodes"], [b["poly"] for b in data["buildings"]])
+    if ctx.get("area_elements"):
+        try:                                                          # v98: crosses, stands, wells, bales, log piles ...
+            import roadside98 as RS98
+            RS98.build(B, ctx["area_elements"], to_local, ctx.get("lu"), data["items"])
+        except Exception as e:  # noqa
+            import traceback
+            print("[track] roadside98 failed:", e)
+            traceback.print_exc()
     return B.parts(), B.extra_trees, B.notes, (getattr(B, "sign_names", []), getattr(B, "mly_sign_keys", []))
 
 
@@ -2253,6 +2264,7 @@ def materials(sign_names, mly_sign_keys=()):
     import carmodels as CMD
     for k in CMD.MATERIALS:                                    # the driver's own cars (carmodels.py)
         m[k] = ("%s_diff" % k, None)
+    m["det_rs"] = ("det_rs_diff", None)                        # roadside things (roadside98.py)
     import bld as BDm
     for k in BDm.MATERIALS:                                    # the buildings' atlas (bld.py)
         m[k] = ("det_bld_diff" if k == "det_bld" else "det_bldlit_diff", None)

@@ -300,6 +300,8 @@ def make_all(village_names=()):
     fuel_tex.make_textures(TEX)                           # the fuel stations' atlas
     import bld_tex
     bld_tex.make_textures(TEX)                            # the buildings' atlas (v92)
+    import roadside98
+    roadside98.make_textures(TEX)                         # crosses, stands, bales, log piles (v98)
     import ajka_landmarks
     ajka_landmarks.make_textures(TEX)                     # Ajka's landmarks: storey tiles, silver vault, helipad                             # fence panels with alpha
     _sign_faces()
