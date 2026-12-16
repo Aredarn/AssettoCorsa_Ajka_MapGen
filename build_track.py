@@ -1573,6 +1573,11 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
     # ---- 3. road height profile
     z_raw = dem_at(x, y)
     zr = gauss_closed(z_raw, SMOOTH_Z / step)
+    if os.environ.get("PROFILE_DUMP"):
+        # only the raw heights along the route are wanted (finding the bridges for profile_ignore_km)
+        np.savez(os.environ["PROFILE_DUMP"], x=x, y=y, s=s_arc, z=z_raw, length=length, step=step, ox=ox, oy=oy)
+        sys.stdout.flush()
+        os._exit(0)
     trust = None
     if TC.T.get("canopy_correction"):
         # the radar elevation models (SRTM / Copernicus) see the tree tops: where a wood stands at the road the

@@ -62,7 +62,13 @@ TRACKS = {
         dem_lidar=("../cache_ajka/lechner/Veszprem_DTM_25m_opendata_V1.tif", 23700),
         canopy_correction=False,
         width_scale=1.2,
-        profile_lambda=500.0, profile_pre_sigma=20.0, street_lambda=400.0,
+        profile_lambda=100.0, profile_pre_sigma=20.0, street_lambda=400.0,
+        # the LiDAR model shows the stream bed under the bridges: no data there (bridges/v99/bridges.py)
+        profile_ignore_km=[(1.550, 1.641), (3.750, 3.845), (4.550, 4.641), (5.823, 5.928), (9.582, 9.671), (12.873, 12.962),
+                           (14.076, 14.165), (17.571, 17.669), (18.358, 18.450), (20.738, 20.849), (21.551, 21.640), (21.727, 21.824),
+                           (22.410, 22.504), (22.894, 22.989), (31.690, 31.785), (44.198, 44.288), (48.224, 48.318), (58.949, 59.056),
+                           (60.581, 60.673), (64.335, 64.430), (65.942, 66.031), (66.349, 66.444), (67.639, 67.729), (67.977, 68.075),
+                           (70.064, 70.152), (73.895, 73.991), (74.319, 74.411), (79.216, 79.316)],
         # open world: the villages on the loop whole, the Harskut connector; terrain 500 m from the loop (the county
         # tier fills in beyond it; Ajka has 1000 m - the Bakony loop is 81 km, three times Ajka's, so RAM / size)
         open_streets=True, terrain_radius=500.0,
@@ -94,7 +100,9 @@ TRACKS = {
         fit_to=["out_ajka/ac_track/ajka_devecser_scenery.kn5"], footprint_out=True,
         dem_lidar=("../cache_ajka/lechner/Veszprem_DTM_25m_opendata_V1.tif", 23700),
         canopy_correction=False, width_scale=1.2, shoulder=False,
-        profile_lambda=500.0, profile_pre_sigma=20.0, street_lambda=400.0,
+        profile_lambda=100.0, profile_pre_sigma=20.0, street_lambda=400.0,
+        # the LiDAR model shows the stream bed under the bridges: no data there (bridges/v99/bridges.py)
+        profile_ignore_km=[(0.485, 0.575), (7.931, 8.023), (41.480, 41.572)],
         open_streets=True, terrain_radius=400.0,
         open_areas=["south_ring_corridor.json"],
         kerb_towns=dict(files=[], circles=[(17.6985, 46.9835, 900.0)]),         # Nagyvazsony
@@ -128,16 +136,17 @@ TRACKS = {
                 (9.9, 11.3, "R", 0.4)],
         # W-beam guardrails on road 8 where it runs on an embankment (Street View 2023): (km from, km to, side)
         guardrails=[(16.35, 17.75, "B"), (17.75, 18.45, "L")],
-        # road profile: smooth (the user found lambda 100 + surface swells too bumpy, 2026-11-17): the Bakony
+        # road profile: lambda 100 on the LiDAR ground (the user, 2026-12-15 / 16, whole map; on 2026-11-17 100 +
+        # surface swells had been too bumpy, but on the radar heights): the Bakony
         # setting, with real crests / dips that Street View confirmed kept at full height (profile_keep_km:
         # km from, km to, lambda there)
-        profile_lambda=500.0, profile_pre_sigma=20.0,
+        profile_lambda=100.0, profile_pre_sigma=20.0,
         profile_keep_km=[(1.2, 2.45, 60.0),      # Tosok: the climb to the church (223 m) and down to the rail bridge
                          (3.95, 5.1, 60.0),      # after the level crossing: rise at km 4.45, then ~10 m down
                          (7.0, 7.7, 80.0),       # crest before Kolontar
                          (10.8, 12.0, 60.0),     # into Devecser: up to ~181 m, down to the Torna valley (~175 m)
                          (16.2, 17.4, 80.0)],    # road 8: the dip below the 215 m crest
-        profile_ignore_km=[(2.45, 2.95)],        # rail bridge + embankment: road level, the data shows the ground
+        profile_ignore_km=[(2.450, 2.950), (6.379, 6.503), (12.649, 12.744), (16.660, 16.752), (22.851, 22.940)],     # rail bridge + embankment, then bridges
         # elevation: Lechner LiDAR bare-earth DTM 25 m (Veszprem county, EOV), Terrarium outside it (v85). The DTM has
         # no tree tops in it, so the radar canopy correction is off (it was the 7339 km 8.7-9.9 wood: +10 m in
         # Terrarium, flat in Street View and in the DTM)
@@ -258,7 +267,7 @@ TRACKS = {
         # the hills on the horizon (Somlo to the west, the Kab-hegy to the south-east): a coarse backdrop this far out
         backdrop_km=26.0,
         # merged map: no backdrop hills where the Bakony region has its own terrain (route + villages + Harskut road)
-        backdrop_cut=("cache_shared/ground_bakony2.npz", "cache_shared/ground_ajka_ext.npz"),
+        backdrop_cut=("cache_shared/ground_bakony2.npz", "cache_shared/ground_ajka_ext.npz", "cache_shared/ground_papa.npz"),
         # merged map v88: the cells this terrain covers (cache_ajka/terrain_footprint.npz) - the ajka_ext region
         # drops what it built on them, so Ajka keeps Ajka, Padragkut, Urkut, Kislod and Varoslod as they were
         footprint_out=True,
