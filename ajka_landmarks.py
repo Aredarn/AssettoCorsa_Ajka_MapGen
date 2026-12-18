@@ -802,6 +802,13 @@ def build_barriers(B, elements, to_local):
 
 # ------------------------------------------------------------------ extras
 def build_extras(B, elements, to_local):
+    import trackcfg as TC_
+    if TC_.NAME != "ajka":                     # the neighbour regions built all of these once more, on their own wrong
+        try:                                   # ground: rows of board stacks hung 35 m over Ajka (v99)
+            build_barriers(B, elements, to_local)
+        except Exception as e:  # noqa
+            print("[track] barriers failed:", e)
+        return
     n = 0
     els = {(e.get("type"), e.get("id")): e for e in elements or ()}
     for t in TRACED:

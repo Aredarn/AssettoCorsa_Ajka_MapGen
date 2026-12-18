@@ -120,3 +120,8 @@ try:                                                    # the north ring's stati
     SITES.update(_PAPA)
 except ImportError:
     pass
+try:                                                    # v100: Papa's Avia, Veszprem
+    from v100_fuel import SITES as _V100
+    SITES.update({k: dict(s, style=s.get("want", s["style"])) for k, s in _V100.items()})
+except ImportError:
+    pass

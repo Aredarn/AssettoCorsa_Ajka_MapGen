@@ -371,7 +371,7 @@ class DetailBuilder:
             P0_ = np.asarray(b["poly"], float)
             tg0_ = b.get("tags", {})
             parts_ = []
-            if len(P0_) >= 5 and tg0_.get("building") not in ("roof", "church", "chapel") and                     tg0_.get("amenity") != "place_of_worship" and not tg0_.get("bakony:place") and                     not tg0_.get("brand") and not tg0_.get("shop") and not tg0_.get("historic") and                     not __import__("ajka_landmarks").handles(b.get("id")):
+            if len(P0_) >= 5 and tg0_.get("building") not in ("roof", "church", "chapel") and                     tg0_.get("amenity") != "place_of_worship" and not tg0_.get("bakony:place") and                     not tg0_.get("brand") and not tg0_.get("shop") and not tg0_.get("historic") and                     not __import__("ajka_landmarks").handles(b.get("id")) and not __import__("landmarks_v100").handles(b.get("id")) and not __import__("landmarks_bakony").handles(b.get("id")):
                 a0_ = abs(poly_area(P0_))
                 c0_, ra0_, rb0_, _ = min_rect(P0_)
                 if a0_ > 60.0 and a0_ < 0.85 * 4 * ra0_ * rb0_:
@@ -398,6 +398,7 @@ class DetailBuilder:
             kind = tags.get("building", "yes")
             import places as PL_
             import ajka_landmarks as AL_
+            import landmarks_v100 as LV_
             tags = AL_.tags(b.get("id"), tags)
             b["tags"] = tags                             # (read again further down)
             if AL_.handles(b.get("id")):                 # Ajka's landmarks as they stand (ajka_landmarks.py)
@@ -413,6 +414,22 @@ class DetailBuilder:
                     self.g.far = False
                     print("[track] landmark %s failed: %s" % (b.get("id"), e_))
                     traceback.print_exc()
+            import landmarks_bakony as LB_
+            if LB_.handles(b.get("id")):
+                LV_ = LB_                                # Nagyvazsony's keep, Herend's Porcelanium: built the same way
+            if LV_.handles(b.get("id")):                 # Papa's mansion, Veszprem's castle (landmarks_v100.py)
+                try:
+                    self.g.far = True
+                    ok_ = LV_.build_building(self, b.get("id"), P, tags)
+                    if ok_:
+                        n_house += 1
+                        continue
+                except Exception as e_:  # noqa
+                    import traceback
+                    print("[track] landmark %s failed: %s" % (b.get("id"), e_))
+                    traceback.print_exc()
+                finally:
+                    self.g.far = False
             if PL_.custom(tags):                         # Szent Istvan u. 59, Kele u. 15 / 15A (places.py)
                 if PL_.build_building(self, PL_.custom(tags), P):
                     n_house += 1
@@ -1426,7 +1443,7 @@ class DetailBuilder:
             vx, vy = vx / L, vy / L
             ex, ey = x + vx * 1.2, y + vy * 1.2
             self.g.box("det_metal", ((x + ex) / 2, (y + ey) / 2, z + 6.6), (1.3, 0.06, 0.06), yaw=math.atan2(vy, vx), uv_full=True)
-            self.g.box("det_metal", (ex, ey, z + 6.42), (0.45, 0.18, 0.12), yaw=math.atan2(vy, vx), uv_full=True)
+            self.g.box("det_lamp", (ex, ey, z + 6.42), (0.45, 0.18, 0.12), yaw=math.atan2(vy, vx), uv_full=True)      # (v100: it lights)
 
     # ------------------------------------------------------------ Mapillary detections (CC BY-SA)
     def mapillary(self, feats):
@@ -1446,6 +1463,8 @@ class DetailBuilder:
             if d < self.hw + 1.2:                                    # detections are a few metres off: keep off the road
                 px = self.cx[i] + self.nx[i] * side * (self.hw + 1.5)
                 py = self.cy[i] + self.ny[i] * side * (self.hw + 1.5)
+            if self.S is not None and self.S.get("net") is not None:
+                px, py = self.off_asphalt(px, py, 1.0)                # (nor on a side street or a cycle path)
             z = self.ground(px, py)
             if value.startswith("object--support--utility-pole"):
                 if len(poles) and np.min(np.hypot(poles[:, 0] - px, poles[:, 1] - py)) < 12.0:
@@ -1486,6 +1505,13 @@ class DetailBuilder:
                 k = (i + int(1 / self.c["step"])) % self.N
                 w_, h_, zb_ = DT.mly_sign_size(key)
                 lat = side * (self.hw + 1.25 if key.startswith("chev") else self.sign_offset)
+                if self.S is not None and self.S.get("net") is not None:
+                    import roadnet as NETb                        # not on the asphalt of a street or a cycle path beside the loop
+                    lt_ = [lat + side * o_ for o_ in np.arange(0.0, 6.1, 0.5)]
+                    fd_ = NETb.field_at(self.S, np.array([(self.cx[k] + self.nx[k] * q_, self.cy[k] + self.ny[k] * q_) for q_ in lt_]))
+                    if not (fd_ > 0.3).any():
+                        continue
+                    lat = lt_[int(np.argmax(fd_ > 0.3))]
                 face = -1.0 if side < 0 else 1.0
                 back = "det_signback"
                 if key.startswith("chev"):
@@ -1769,8 +1795,50 @@ class DetailBuilder:
         u, first = np.unique(K, return_index=True)
         return u, Z[first]
 
+    def pad_sides(self, drop=0.35):
+        """a side face down into the ground along every outer edge of the asphalt pads (car parks, forecourts, courts: they
+        lay 4-30 cm over the grass, open below)"""
+        n = 0
+        for V, F in [q for g_ in ("road", "vis") if ("det_asphalt", g_) in self.g.buf for q in zip(*self._split(self.g.buf[("det_asphalt", g_)]))]:
+            q = V[F]
+            c_ = np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0])
+            F = F[c_[:, 2] > 0.5 * np.linalg.norm(c_, axis=1)]       # the top faces
+            if not len(F):
+                continue
+            E = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+            _, u = np.unique(np.round(V[:, :3] / 0.01).astype(np.int64), axis=0, return_inverse=True)
+            W = np.sort(u.ravel()[E], 1)
+            _, inv, cnt = np.unique(W, axis=0, return_inverse=True, return_counts=True)
+            E = E[(cnt[inv.ravel()] == 1) & (W[:, 0] != W[:, 1])]
+            if not len(E):
+                continue
+            a, b = V[E[:, 0]], V[E[:, 1]]                    # (faces turn up: the outside lies right of a -> b)
+            dn = np.array([0.0, 0.0, drop])
+            Q = np.stack([a, b, b - dn, a - dn], 1).reshape(-1, 3)
+            L = np.hypot(*(b - a)[:, :2].T)
+            U = np.stack([np.c_[L * 0, L / 4], np.c_[L * 0, L * 0], np.c_[L * 0 + drop / 2.5, L * 0], np.c_[L * 0 + drop / 2.5, L / 4]], 1).reshape(-1, 2)
+            k = np.arange(len(E))[:, None] * 4
+            self.g.add("det_asphalt", Q, np.vstack([k + [0, 2, 1], k + [0, 3, 2]]), U, "sides")
+            n += float(L.sum())
+        self.notes["pad_sides_m"] = int(n)
+
+    @staticmethod
+    def _split(rec):
+        """the buffer's meshes with their own vertices (indices in the buffer run on)"""
+        Vs, Fs, base = [], [], 0
+        for V, F in zip(rec[0], rec[1]):
+            V, F = np.asarray(V, float), np.asarray(F, np.int64)
+            Vs.append(V)
+            Fs.append(F - base)
+            base += len(V)
+        return Vs, Fs
+
     def parts(self, chunk_m=500.0, max_verts=60000):
         out = []
+        try:
+            self.pad_sides()
+        except Exception as e:  # noqa
+            print("pad sides failed:", e)
         try:
             road_k, road_z = self._road_cells()
         except Exception as e:  # noqa
@@ -1782,12 +1850,18 @@ class DetailBuilder:
         rbs_ = (self.S or {}).get("rbs") or []
         RB_OK = ("det_asphalt", "det_paint", "det_lawn", "det_concrete", "det_sg_yield", "det_sg_r_roundabout",
                  "det_signback", "det_metal")
+        # the road network's own rim and wear: drawn on the outline itself (the kerbs round the rings were cut to bits: a gap)
+        RB_EDGE = ("det_kerb", "det_edge", "det_street", "det_street_old", "det_patch", "det_pothole", "det_iron")
         for mat, group in list(self.g.buf):
             Vs, Fs, UVs = self.g.buf.pop((mat, group))[:3]
             V = np.vstack(Vs)
             F = np.vstack(Fs)
             UV = np.vstack(UVs)
-            if rbs_ and group != "road" and len(F):
+            if group == "sides":                              # (the pads' side faces: part of the surface)
+                rb_, rk_, gr_ = [], None, "vis"
+            else:
+                rb_, rk_, gr_ = rbs_, road_k, group
+            if rb_ and group != "road" and len(F):
                 # a roundabout is clear: on its ring, mouths and island only its own island (lawn, kerb inside
                 # r_in + 0.5), its paint, and its signs (which stand outside the outline). The loop's guardrails,
                 # delineators, fences, posts, footpaths that followed the old line cross it otherwise.
@@ -1798,7 +1872,7 @@ class DetailBuilder:
                     for rb in rbs_:
                         dc = np.hypot(cen[:, 0] - rb["c"][0], cen[:, 1] - rb["c"][1])
                         own = (mat in ("det_lawn", "det_concrete")) & (dc < rb["r_in"] + 0.5)
-                        own |= mat in ("det_paint",)
+                        own |= mat in ("det_paint",) + RB_EDGE
                         bad &= ~own
                     if mat in ("det_sg_yield", "det_sg_r_roundabout", "det_signback"):
                         bad[:] = False
@@ -1807,7 +1881,7 @@ class DetailBuilder:
                         F = F[~bad]
                         if not len(F):
                             continue
-            if road_k is not None and group != "road" and mat not in self.ON_ROAD_OK and len(F):
+            if rk_ is not None and group != "road" and mat not in self.ON_ROAD_OK and len(F):
                 # nothing stands on a carriageway: triangles over a road cell that reach down to < 3.8 m above
                 # the road surface (walls, fences, posts, cars, kiosks) are cut; lamp arms and wires overhead stay
                 cen = V[F].mean(axis=1)
@@ -1817,6 +1891,9 @@ class DetailBuilder:
                 if on.any():
                     zmin = V[F][:, :, 2].min(axis=1)
                     bad = on & (zmin < road_z[pos] + 3.8)
+                    if mat in ("det_concrete", "det_lawn"):   # (a roundabout island's kerb stands on the ring's edge: most of it was cut, and spikes out of its lawn)
+                        for rb in rbs_:
+                            bad &= np.hypot(cen[:, 0] - rb["c"][0], cen[:, 1] - rb["c"][1]) > rb["r_in"] + 0.05
                     if bad.any():
                         n_cut += int(bad.sum())
                         F = F[~bad]
@@ -1844,7 +1921,7 @@ class DetailBuilder:
                     part = sel[start:start + max_verts // 3]
                     f = F[part]
                     used, loc = np.unique(f, return_inverse=True)
-                    out.append(dict(mat=mat, group=group, V=V[used], F=loc.reshape(-1, 3), UV=UV[used]))
+                    out.append(dict(mat=mat, group=gr_, V=V[used], F=loc.reshape(-1, 3), UV=UV[used]))
                     start += max_verts // 3
         self.notes["triangles_cut_off_roads"] = n_cut
         return out
@@ -2020,6 +2097,7 @@ def build(ctx, elements, mly_feats=None):
     if B.S is not None:
         import streets as ST
         ST.build(B, B.S, ctx["near_loop"])
+        B.bld_xy = np.array([np.mean(np.asarray(b_["poly"], float), axis=0)[:2] for b_ in data["buildings"]]).reshape(-1, 2)
         ST.furniture(B, B.S, ctx["near_loop"])
         try:
             ST.deck(B, B.S, ctx["near_loop"])                 # road bridges over a street in a cutting
@@ -2033,6 +2111,15 @@ def build(ctx, elements, mly_feats=None):
         except Exception as e:  # noqa
             import traceback
             print("[track] road bridges failed:", e)
+            traceback.print_exc()
+        try:
+            import landmarks_v100 as LV_                  # fire tower, castle walls, the viaduct's arches
+            LV_.build(B, ctx.get("area_elements") or elements, to_local)
+            import landmarks_bakony as LB_                # the walls of Kinizsi's castle
+            LB_.build(B, ctx.get("area_elements") or elements, to_local)
+        except Exception as e:  # noqa
+            import traceback
+            print("[track] v100 landmarks failed:", e)
             traceback.print_exc()
         try:
             import ajka_landmarks as AL_
@@ -2071,6 +2158,13 @@ def build(ctx, elements, mly_feats=None):
             traceback.print_exc()
         import city as CT
         CT.build(B, elements, ctx.get("area_elements"), to_local, data["buildings"])
+        try:
+            import trafi as TRF_                          # VEDA gates and speed cameras (v100)
+            TRF_.build(B, ctx.get("area_elements") or elements, to_local)
+        except Exception as e:  # noqa
+            import traceback
+            print("[track] speed cameras failed:", e)
+            traceback.print_exc()
         import works as WK
         WK.pipelines(B, ctx.get("area_elements") or elements, to_local)
         WK.springs(B, ctx.get("area_elements") or elements, to_local)

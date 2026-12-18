@@ -186,11 +186,42 @@ def _bar(B, c, t, a0, a1, b0, b1, z):
             _flat_quad(B, "det_paint", [pts[v] for v in q], [zz[v] for v in q])
 
 
+def _off_net(B, p):
+    """a sign's foot never on the streets' asphalt: moved out along the distance field, or None where there is no room"""
+    S = getattr(B, "S", None)
+    if not S or S.get("net") is None:
+        return p
+    import roadnet as NET
+    q = np.array([float(p[0]), float(p[1])])
+    f = float(NET.field_at(S, q[None])[0])
+    if f >= 0.15:
+        return p
+    for _ in range(10):
+        e = 0.4
+        F = NET.field_at(S, q + e * np.array([[1.0, 0], [-1, 0], [0, 1], [0, -1]]))
+        g = np.array([F[0] - F[1], F[2] - F[3]])
+        n = float(np.hypot(*g))
+        if n < 1e-6:
+            break
+        q = q + g / n * float(np.clip(0.5 - f, 0.2, 1.5))
+        f = float(NET.field_at(S, q[None])[0])
+        if f >= 0.4:
+            break
+    if f < 0.15 or np.hypot(q[0] - p[0], q[1] - p[1]) > 5.0:
+        B.notes["signs_without_room"] = B.notes.get("signs_without_room", 0) + 1
+        return None
+    B.notes["signs_moved_off_asphalt"] = B.notes.get("signs_moved_off_asphalt", 0) + 1
+    return np.array([q[0], q[1]] + [float(v) for v in list(p)[2:]])
+
+
 def sign(B, p, face, faces, h_top=2.4, size=0.65, post=True):
     """post at p with sign boards stacked from h_top down; face = unit 2-D vector the boards look along (towards
     the driver who should read them); faces = [material, ...]"""
     if hasattr(B, "off_asphalt"):
         p = np.array(B.off_asphalt(float(p[0]), float(p[1]), 0.7))
+    p = _off_net(B, p)
+    if p is None:
+        return
     zg = B.ground(float(p[0]), float(p[1]))
     if post:
         B.g.box("det_metal", (p[0], p[1], zg - 0.3), (0.07, 0.07, h_top + 0.3), uv_full=True)
@@ -459,14 +490,16 @@ def rings(B, X):
         gk = [int(X.off[n]) + j for n in cl for j in range(len(S["ways"][n]["P"]))]
         zr = float(np.mean([X.surf(k) for k in gk]))
         ri = R - S["ways"][cl[0]]["w"] / 2
-        if ri > 1.5:
+        odd = float(np.abs(np.hypot(*(Q - c).T) - R).max()) > 0.1 * R        # no circle: the ground itself, behind the street's kerb
+        if ri > 1.5 and not odd:
             _island(B, c, ri, zr - 0.03)
             n_isl += 1
             if ri > 5.0:
                 for a in np.linspace(0, 2 * math.pi, 3, endpoint=False):
                     q = c + 0.35 * ri * np.array([math.cos(a + 0.4), math.sin(a + 0.4)])
                     B.extra_trees.append((float(q[0]), float(q[1]), 0.75))
-        _loop_ring_paint(B, c, R, set(cl))
+        if not odd:
+            _loop_ring_paint(B, c, R, set(cl))
         # entries: every non-ring street that ends on the ring
         for n, w in enumerate(S["ways"]):
             if w.get("ring"):
@@ -487,7 +520,7 @@ def rings(B, X):
                 right = np.array([t_in[1], -t_in[0]])
                 half = w["w"] / 2
                 z = X.zf(int(X.off[n]) + mm)
-                u = 0.1 if not w.get("oneway") else -half + 0.3
+                u = (0.1 if not w.get("oneway") else -half + 0.3) if not odd else half     # (an odd ring has the street's own lines)
                 while u + 0.5 <= half - 0.15:
                     _bar(B, pm, t_in, -0.15, 0.15, -(u + 0.5), -u, z)
                     u += 1.0
@@ -542,20 +575,29 @@ def _loop_ring_paint(B, c, R, ring_ways):
     B.notes["loop_ring_paint_m"] = B.notes.get("loop_ring_paint_m", 0) + drawn
 
 
-def _island(B, c, ri, z):
-    m = max(24, int(2 * math.pi * ri / 1.5))
+def _island(B, c, ri, z, slope=(0.0, 0.0)):
+    """kerb and domed lawn; slope: the ring's plane (a level island stuck out of a sloping ring on one side and the
+    ground came through its lawn on the other)"""
+    m = max(48, int(2 * math.pi * ri / 0.5))
     an = np.linspace(0, 2 * math.pi, m, endpoint=False)
-    base = [(c[0] + ri * math.cos(q), c[1] + ri * math.sin(q)) for q in an]
-    for k in range(m):                                         # kerb face
-        p0, p1 = base[k], base[(k + 1) % m]
-        B.g.quad("det_concrete", (p1[0], p1[1], z - 0.05), (p0[0], p0[1], z - 0.05), (p0[0], p0[1], z + 0.16),
-                 (p1[0], p1[1], z + 0.16), uv=((0, 0), (1, 0), (1, 0.2), (0, 0.2)), group="phys")
+
+    def zat(px, py):
+        return z + slope[0] * (px - c[0]) + slope[1] * (py - c[1])
+    Vk, Fk, Uk = [], [], []
+    for k in range(m + 1):                                     # kerb face (shared corners: shaded round, not in facets)
+        q = an[k % m]
+        px, py = c[0] + ri * math.cos(q), c[1] + ri * math.sin(q)
+        Vk += [(px, py, zat(px, py) - 0.35), (px, py, zat(px, py) + 0.16)]
+        Uk += [(k * 0.25, -0.16), (k * 0.25, 0.2)]
+        if k < m:
+            Fk += [[2 * k, 2 * k + 2, 2 * k + 3], [2 * k, 2 * k + 3, 2 * k + 1]]
+    B.g.add("det_concrete", np.array(Vk), np.array(Fk), np.array(Uk), "phys")
     rings_ = [(ri, 0.16), (ri - 0.4, 0.16), (ri * 0.6, 0.16 + min(0.7, ri * 0.05)), (0.0, 0.16 + min(1.0, ri * 0.07))]
     Vt, UVt, Ft = [], [], []
     for r, h in rings_[:-1]:
         for q in an:
             px, py = c[0] + r * math.cos(q), c[1] + r * math.sin(q)
-            Vt.append((px, py, z + h))
+            Vt.append((px, py, zat(px, py) + h))
             UVt.append((px / 3.0, py / 3.0))
     Vt.append((c[0], c[1], z + rings_[-1][1]))
     UVt.append((c[0] / 3.0, c[1] / 3.0))

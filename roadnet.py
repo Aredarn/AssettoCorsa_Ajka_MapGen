@@ -42,7 +42,9 @@ R_CLASS = {"primary": 7.0, "primary_link": 6.0, "secondary": 7.0, "secondary_lin
            "tertiary_link": 5.0, "unclassified": 5.0, "residential": 5.0, "living_street": 4.0, "service": 3.0,
            "pedestrian": 3.0, "cycleway": 1.2}
 R_LOOP = 6.0           # kerb radius of a street's mouth on the loop road
-R_RB = 6.0             # kerb radius where an arm meets a roundabout's ring
+R_RB = 3.5             # kerb radius where an arm meets a roundabout's ring (6 m: the corners of wide arms met, no round edge was left)
+RB_STRIP = 1.2         # grass between a ring and a cycle path round it
+RB_TOL = 0.004         # ... and the outline's tolerance round it (2 cm: edges up to 2.4 m long, the circle looked cut from card)
 R_MAX = 7.0
 LOOP_SHRINK = 0.45     # the loop's band, shrunk this much, joins the streets (their kerb radii end on its edge)
 SNAP = 0.3             # outline points this close to the loop's edge / cut row are put on it
@@ -51,6 +53,7 @@ LAT_NEAR = 1.0         # ... within NEAR_LOOP m of the loop road (where the stre
 NEAR_LOOP = 5.0
 SEG_MAX = 2.4          # longest outline edge
 DP_TOL = 0.02          # outline simplification tolerance
+EDGE_LOW = 0.03        # the ground 0.15 m beside an edge without a kerb: this much over the solved surface (2 cm under the asphalt)
 TEX_M = 8.0            # m per texture tile (photo_tex.make_street)
 LIFT = 0.05            # the asphalt over the solved street surface (as the old ribbons)
 MAT = "det_street"
@@ -436,6 +439,17 @@ def _tile_field(net, key):
     own = np.full((nc + 1, nc + 1), -1, np.int64)
     kinds, rr = net["kind_of"], net["r_of"]
     ent = bins.get(key, {})
+    # round a roundabout two arms join the ring, not each other: their 5-7 m corners paved the wedge between them and
+    # the ring's round edge was gone
+    cap = None
+    for rb in net["rbs"]:
+        c = rb["c"]
+        R = rb["r_out"] + 16.0
+        if c[0] + R < xs[0] or c[0] - R > xs[-1] or c[1] + R < ys[0] or c[1] - R > ys[-1]:
+            continue
+        t = np.clip((np.hypot(xs[None, :] - c[0], ys[:, None] - c[1]) - rb["r_out"] - 5.0) / 10.0, 0.0, 1.0)
+        q = R_RB + (R_LOTS - R_RB) * t * t * (3 - 2 * t)
+        cap = q if cap is None else np.minimum(cap, q)
     for mi in sorted(ent):                                 # loop, rings, then streets main roads first
         m = M[mi]
         if m["kind"] == "lot":
@@ -472,6 +486,13 @@ def _tile_field(net, key):
                 a_ = (X - p_[0]) * u_[0] + (Y - p_[1]) * u_[1]
                 o_ = np.abs((X - p_[0]) * -u_[1] + (Y - p_[1]) * u_[0])
                 D = np.maximum(D, np.minimum(np.minimum(a_, h_ + 2.0 - a_), h_ + 3.0 - o_))
+        if m["kind"] == "chain" and m["r"] <= 2.0:
+            # a cycle path that runs close round a roundabout stays a path of its own behind a strip of grass (they melted
+            # into one slab and the ring had a straight side)
+            for rb in net["rbs"]:
+                if bx0 - 20.0 < rb["c"][0] + rb["r_out"] and rb["c"][0] - rb["r_out"] < bx1 + 20.0 and \
+                        by0 - 20.0 < rb["c"][1] + rb["r_out"] and rb["c"][1] - rb["r_out"] < by1 + 20.0:
+                    D = np.maximum(D, rb["r_out"] + RB_STRIP - np.hypot(X - rb["c"][0], Y - rb["c"][1]))
         Dr = D                                               # the distance the corners' curves go by: far across a T, farther
         for foot, nm in m.get("tees") or ():
             if not (bx0 - 22.0 < foot[0] < bx1 + 22.0 and by0 - 22.0 < foot[1] < by1 + 22.0):
@@ -490,6 +511,8 @@ def _tile_field(net, key):
         has = Os >= 0
         Oc = np.maximum(Os, 0)
         joined = has & conn[mi][Oc]
+        if m["kind"] == "chain" and m["r"] <= 2.0:
+            joined &= kinds[Oc] != 2
         r = np.minimum(m["r"], rr[Oc])
         ko = kinds[Oc]
         if m["kind"] == "lot":
@@ -499,6 +522,11 @@ def _tile_field(net, key):
         elif m["kind"] == "chain":
             if m["r"] > 2.0:                                 # (a cycle path joins with its own small corners)
                 r = np.where(ko == 2, R_RB, np.where(ko == 1, max(m["r"], R_LOOP), r))
+        if cap is not None:
+            q = cap[j0:j1 + 1, i0:i1 + 1]
+            if m["kind"] == "chain" and m["r"] <= 2.0:          # a cycle path there: no wide corners that fill the strip of grass
+                q = 0.4 + (q - R_RB) * 1.6 / (R_LOTS - R_RB)
+            r = np.minimum(r, q)
         Fs[...] = np.where(joined, np.minimum(_round_union(Fs, Dr, r), np.minimum(Fs, D)), np.minimum(Fs, D))
         upd = D < Ps
         Ps[upd] = D[upd]
@@ -521,6 +549,10 @@ def _tile_field(net, key):
     G = sum(k_ * Fc[:, i:i + NC + 1] for i, k_ in enumerate(ker))
     F = sum(k_ * G[i:i + NC + 1] for i, k_ in enumerate(ker))
     xs, ys, own = xs[PAD:-PAD], ys[PAD:-PAD], own[PAD:-PAD, PAD:-PAD]
+    for rb in net["rbs"]:                                  # (the blur drew the ring's edge 3 cm in)
+        c, R = rb["c"], rb["r_out"] + 1.0
+        if c[0] + R > xs[0] and c[0] - R < xs[-1] and c[1] + R > ys[0] and c[1] - R < ys[-1]:
+            F = np.minimum(F, np.hypot(xs[None, :] - c[0], ys[:, None] - c[1]) - rb["r_out"])
     # islands
     for rb in net["rbs"]:
         c = rb["c"]
@@ -600,7 +632,8 @@ def _dp_keep(R, fixed, tol):
             else:
                 d = np.abs((P[:, 0] - p[0]) * v[1] - (P[:, 1] - p[1]) * v[0]) / L
             m = int(np.argmax(d))
-            if d[m] > tol:
+            tm_ = tol if np.isscalar(tol) else float(tol[k % n].min())
+            if d[m] > tm_:
                 km = int(k[m])
                 keep[km % n] = True
                 stack += [(i, km), (km, j)]
@@ -734,7 +767,10 @@ def _process_ring(R, net, xs, ys):
     R, fixed, snap = _snap_ring(R, bd.copy(), net, xs, ys)
     if len(R) < 3:
         return None, None
-    keep = _dp_keep(R, fixed, DP_TOL)
+    tol = np.full(len(R), DP_TOL)
+    for rb in net.get("rbs") or ():
+        tol[np.hypot(R[:, 0] - rb["c"][0], R[:, 1] - rb["c"][1]) < rb["r_out"] + 10.0] = RB_TOL
+    keep = _dp_keep(R, fixed, tol)
     R, snap, fixed = R[keep], snap[keep], fixed[keep]
     # resample long edges (not along the loop's edge: those lie on its own straight segments)
     outR, outS = [], []
@@ -1301,7 +1337,7 @@ def terrain_points(S, loop_z=None):
     Ps, Ds = [], []
     # a lattice 8 cm under the asphalt (the network's own interior vertices and a 2.5 m lattice)
     # (the ground under the asphalt itself is dropped from the terrain: only a rim under its edge is needed)
-    for lev, step in ((-0.26, 2.4), (0.3, 2.4), (2.5, 6.0)):
+    for lev, step in ((-0.26, 2.4), (0.15, 1.6), (0.3, 2.4), (2.5, 6.0)):
         pts = []
         for key, A in net["fields"].items():
             xs = (key[0] * NC + np.arange(NC + 1)) * GRID
@@ -1331,7 +1367,11 @@ def terrain_points(S, loop_z=None):
             if lev < 0:                                       # under the asphalt's rim
                 Ps.append(Q); Ds.append(np.full(len(Q), 0.14))
                 continue
-            Ps.append(Q); Ds.append(-RAISE * kf)
+            if lev in (0.15, 0.3):                            # no kerb: the grass meets the asphalt's edge (it lay 8 cm lower: a gap)
+                k = (kf < 0.04) == (lev == 0.15)
+                Q, kf, d = Q[k], kf[k], d[k]
+            Ps.append(Q)
+            Ds.append(-RAISE * kf if lev != 0.15 else -EDGE_LOW * np.clip((d - 0.8) / 2.5, 0.0, 1.0))
     # narrow wedges of grass (the tips of splitter islands, a strip between a street and a cycle path): the 0.3 m row does
     # not fit into them, so they get points of their own in the middle
     pts = []
@@ -1501,6 +1541,8 @@ def _edges(B, S, net, V, F):
     wear_c = np.array([w["cls"] in TOWN_CLASSES for w in S["ways"]] + [False])
     wear = np.zeros(len(V), bool)
     wear[bv] = wear_c[own_]
+    wide = wear.copy()                                        # service roads, tracks: a narrower one (none: their edge hung over the grass)
+    wear[bv] |= np.array([w["cls"] not in ("cycleway", "footway", "path", "pedestrian") and not w.get("gravel") for w in S["ways"]] + [False])[own_]
     zebra = np.array(S.get("cross_pts") or np.zeros((0, 2)), float).reshape(-1, 2)
     if len(zebra):
         zc = {}
@@ -1514,7 +1556,7 @@ def _edges(B, S, net, V, F):
                         if (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 < 25.0:
                             f_all[v] = min(f_all[v], 0.2)
     rbs = S.get("rbs") or []
-    KV, KF, KU, GV, GF, GU = [], [], [], [], [], []
+    KV, KF, KU, GV, GF, GU, WV, WF, WU = [], [], [], [], [], [], [], [], []
     nk = ng = 0
     km = gm = 0.0
     rng = np.random.default_rng(7)
@@ -1567,22 +1609,35 @@ def _edges(B, S, net, V, F):
             nk_ = vn[idx]
             fk = f[idx]
             # kerb: foot of the face, its top, the top's back edge, down into the ground
-            prof = ((0.0, -0.02, 0.0), (KERB_FACE, KERB_H, 0.12), (KERB_TOP, KERB_H - 0.005, 0.27))
+            # (v100: and the back, 0.35 m down - where the ground behind lies lower one saw the sky under the stone)
+            prof = ((0.0, -0.02, 0.0), (KERB_FACE, KERB_H, 0.12), (KERB_TOP, KERB_H - 0.005, 0.27), (KERB_TOP + 0.02, -0.35, 0.45))
+            n_p = len(prof)
             on = (fk[:-1] > 0.04) & (fk[1:] > 0.04) & valid
             if on.any():
-                R = np.stack([np.c_[pk + nk_ * o, z + (h * fk if h > 0 else h)] for o, h, _ in prof], 1)      # (m + 1, 3, 3)
+                R = np.stack([np.c_[pk + nk_ * o, z + (h * fk if h > 0 else h)] for o, h, _ in prof], 1)      # (m + 1, n_p, 3)
                 U = np.stack([np.c_[np.full(m + 1, u), s / 2.0] for _, _, u in prof], 1)
                 b0 = len(KV) and sum(len(x) for x in KV)
                 KV.append(R.reshape(-1, 3)); KU.append(U.reshape(-1, 2))
                 i = np.nonzero(on)[0]
-                for c in range(2):
-                    a0 = b0 + i * 3 + c
-                    KF.append(np.vstack([np.c_[a0, a0 + 1, a0 + 4], np.c_[a0, a0 + 4, a0 + 3]]))
+                for c in range(n_p - 1):
+                    a0 = b0 + i * n_p + c
+                    KF.append(np.vstack([np.c_[a0, a0 + 1, a0 + n_p + 1], np.c_[a0, a0 + n_p + 1, a0 + n_p]]))
                 km += float(ds[on].sum())
+            # the asphalt's side, wherever no kerb closes it: one saw through under the edge
+            side = valid & ~on & ~((Sn[L][:, 0] > 0) & (Sn[np.roll(L, -1)][:, 0] > 0))
+            if side.any():
+                i = np.nonzero(side)[0]
+                b0 = sum(len(x) for x in WV)
+                WV.append(np.vstack([np.c_[pk, z], np.c_[pk + nk_ * 0.015, z - 0.32]]))
+                WU.append(np.vstack([np.c_[s / TEX_M, np.zeros(m + 1)], np.c_[s / TEX_M, np.full(m + 1, 0.32 / TEX_M)]]))
+                a0, a1 = b0 + i, b0 + i + m + 1
+                WF.append(np.vstack([np.c_[a0, a1, a1 + 1], np.c_[a0, a1 + 1, a0 + 1]]))       # facing out
+                B.notes["asphalt_side_m"] = int(B.notes.get("asphalt_side_m", 0) + ds[side].sum())
             # worn edge
             off = valid & (fk[:-1] <= 0.04) & (fk[1:] <= 0.04) & (Sn[L][:, 0] == 0) & (Sn[np.roll(L, -1)][:, 0] == 0) & wear[L] & wear[np.roll(L, -1)]
             if off.any():
                 wd = 0.42 + 0.06 * np.sin(s * 0.31 + rng.uniform(0, 6)) + 0.03 * np.sin(s * 0.83 + rng.uniform(0, 6))
+                wd = wd * np.where(wide[L], 1.0, 0.6)[idx]
                 use = np.zeros(m + 1, bool)
                 use[:-1] |= off
                 use[1:] |= off
@@ -1607,6 +1662,8 @@ def _edges(B, S, net, V, F):
         fl = nz < -1e-9
         Fx[fl] = Fx[fl][:, [0, 2, 1]]
         B.g.add(mat, Vx, Fx, Ux, grp)
+    if WF:
+        B.g.add(MAT, np.vstack(WV), np.vstack(WF), np.vstack(WU), "vis")
     B.notes["kerb_m"] = int(km)
     B.notes["worn_edge_m"] = int(gm)
 
@@ -1667,6 +1724,14 @@ def _footpath_band(B, S, net, key, main, mat, tile):
         ok &= ~RB.in_outline(S, cen, margin=1.5)
         for rb in S["rbs"]:
             ok &= np.hypot(cen[:, 0] - rb["c"][0], cen[:, 1] - rb["c"][1]) > rb["r_out"] + 1.0
+    # the band's triangles alternate between the kerb's side and the outer side: cut one by one they left a saw blade
+    # beside the roundabouts. Single teeth and scraps go
+    E_ = np.sort(np.vstack([Fw[:, [0, 1]], Fw[:, [1, 2]], Fw[:, [2, 0]]]).astype(np.int64), axis=1)
+    _, inv_ = np.unique(E_[:, 0] * (int(Fw.max()) + 1) + E_[:, 1], return_inverse=True)
+    inv_ = inv_.ravel().reshape(3, -1)
+    for _ in range(3):
+        cnt_ = np.bincount(inv_[:, ok].ravel(), minlength=int(inv_.max()) + 1)
+        ok &= (cnt_[inv_] >= 2).any(0)
     Fw = Fw[ok]
     if not len(Fw):
         return
@@ -1686,7 +1751,33 @@ def _footpath_band(B, S, net, key, main, mat, tile):
     cr = (P3[:, 1, 0] - P3[:, 0, 0]) * (P3[:, 2, 1] - P3[:, 0, 1]) - (P3[:, 2, 0] - P3[:, 0, 0]) * (P3[:, 1, 1] - P3[:, 0, 1])
     F[cr < 0] = F[cr < 0][:, [0, 2, 1]]
     B.g.add(mat, V, F, P / tile, "vis")
+    _path_sides(B, V, F, mat, tile)
     B.notes["footpath_m2" if not main else "footpath_main_m2"] = int(0.5 * np.abs(cr).sum())
+
+
+def _path_sides(B, V, F, mat, tile, gap=0.05, deep=0.35):
+    """the side of the footpath slab where it stands clear of the ground (v99: a sheet floating at its ends in Papa)"""
+    E = np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]).astype(np.int64)
+    k = np.minimum(E[:, 0], E[:, 1]) * (len(V) + 1) + np.maximum(E[:, 0], E[:, 1])
+    _, inv, cnt = np.unique(k, return_inverse=True, return_counts=True)
+    E = E[cnt[inv.ravel()] == 1]                              # directed: the slab on the left
+    if not len(E):
+        return
+    u = np.unique(E)
+    g = np.full(len(V), np.inf)
+    g[u] = [B.ground(float(a), float(b)) for a, b in V[u, :2]]
+    E = E[(V[E, 2] - g[E]).max(1) > gap]
+    if not len(E):
+        return
+    a, b = V[E[:, 0]], V[E[:, 1]]
+    n = len(E)
+    dn = np.array([0.0, 0.0, deep])
+    Q = np.vstack([a, b, b - dn, a - dn])
+    i = np.arange(n)
+    s = np.hypot(*(b - a)[:, :2].T) / tile
+    U = np.vstack([np.c_[np.zeros(n), np.zeros(n)], np.c_[s, np.zeros(n)], np.c_[s, np.full(n, deep / tile)], np.c_[np.zeros(n), np.full(n, deep / tile)]])
+    B.g.add(mat, Q, np.vstack([np.c_[i, i + 2 * n, i + n], np.c_[i, i + 3 * n, i + 2 * n]]), U, "vis")
+    B.notes["footpath_side_m"] = int(B.notes.get("footpath_side_m", 0) + s.sum() * tile)
 
 
 def road_cells(S):

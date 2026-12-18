@@ -21,7 +21,7 @@ import math
 import numpy as np
 
 MOUTH = 4.0           # m from the ring's outer edge to the arm's cut row (the flare between belongs to the ring)
-FILLET = 4.0          # m along the ring over which a mouth's kerb corner curves out
+FILLET = 2.6          # m along the ring over which a mouth's kerb corner curves out
 LIFT = 0.05           # the surface sits this high over the solved / plane height (as the street meshes)
 
 
@@ -97,6 +97,9 @@ def registry(S, elements, to_local, L, log=print):
     out = []
     for cand in TE.find_roundabouts(elements, to_local, lambda a_, b_: (0, 0.0)):
         c, R = np.asarray(cand["c"], float), float(cand["R"])
+        if cand.get("odd"):
+            log("roundabout at (%.0f, %.0f) is no circle (%.1f m off one of %.1f m): keeps its real shape" % (c[0], c[1], cand["dev"], R))
+            continue
         if any(math.hypot(*(c - rb["c"])) < 3.0 for rb in out):
             continue
         W = 7.0 if R >= 10.0 else 6.0
@@ -518,6 +521,33 @@ def terrain_points(S, loop_z=None):
     return P, Z - D
 
 
+def island_h(ri, r):
+    """height of the island's lawn over its kerb's foot at distance r from the centre (city._island draws it)"""
+    return np.interp(r, [0.0, 0.6 * ri, ri - 0.4, ri], [0.16 + min(1.0, ri * 0.07), 0.16 + min(0.7, ri * 0.05), 0.16, 0.16])
+
+
+def island_ground(S, pts, zp, log=print):
+    """the ground under the islands: 7 cm under the lawn all over (its own triangles stood through the lawn in spikes)"""
+    n0 = 0
+    for rb in S.get("rbs", ()):
+        if rb.get("plane") is None:
+            continue
+        c, ri = rb["c"], rb["r_in"]
+        out = np.hypot(pts[:, 0] - c[0], pts[:, 1] - c[1]) > ri - 0.05
+        n0 += int((~out).sum())
+        Q = [np.zeros((1, 2))]
+        for r in np.r_[np.arange(2.0, ri - 1.2, 2.0), 0.6 * ri, ri - 0.4, ri - 0.12]:
+            a = np.linspace(0, 2 * math.pi, max(8, int(2 * math.pi * r / 2.0)), endpoint=False)
+            Q.append(r * np.c_[np.cos(a), np.sin(a)])
+        Q = np.vstack(Q)
+        r = np.hypot(Q[:, 0], Q[:, 1])
+        Q = Q + c
+        z = plane_z(rb, Q) + LIFT - 0.03 + island_h(ri, r) - 0.07 - np.where(r > ri - 0.3, 0.06, 0.0)
+        pts, zp = np.vstack([pts[out], Q]), np.r_[zp[out], z]
+    log("roundabouts: the ground of %d islands laid under their lawn (%d points before)" % (len(S.get("rbs", ())), n0))
+    return pts, zp
+
+
 # ------------------------------------------------------------------------------------------------ meshes
 def _surf(B, S, P):
     import streets as ST
@@ -535,8 +565,16 @@ def build(B, S):
         if S.get("net") is not None:
             # the ring and its mouths are part of the one-piece road network (roadnet.py): here only the island,
             # its trees, the lines and the signs
-            zc = float(_surf(B, S, c[None])[0])
-            CT._island(B, c, r_in, zc - 0.03)
+            # the island lies on the ring's own finished asphalt: a plane through its inner edge (the height at the centre was
+            # that of whatever street came nearest: Budapest ut's island hung 0.5-0.7 m over its road)
+            import roadnet as NETi
+            a_ = np.linspace(0, 2 * math.pi, 48, endpoint=False)
+            Qi = c + (r_in + 0.15) * np.c_[np.cos(a_), np.sin(a_)]
+            zi = np.asarray(NETi.height(B, S, Qi), float)
+            sol_ = np.linalg.lstsq(np.c_[Qi - c, np.ones(len(Qi))], zi, rcond=None)[0]
+            off_ = float(np.abs(np.c_[Qi - c, np.ones(len(Qi))] @ sol_ - zi).max())
+            B.notes["island_off_ring_cm"] = max(B.notes.get("island_off_ring_cm", 0), int(round(off_ * 100)))
+            CT._island(B, c, r_in, float(sol_[2]) - 0.03, (float(sol_[0]), float(sol_[1])))
             if r_in > 5.0:
                 for a_ in np.linspace(0, 2 * math.pi, 3, endpoint=False):
                     q = c + 0.35 * r_in * np.array([math.cos(a_ + 0.4), math.sin(a_ + 0.4)])
@@ -723,7 +761,7 @@ def _strip(B, S, pts, normals, width, zlift=0.012):
 def _paint(B, S, rb):
     c, r_in, r_out = rb["c"], rb["r_in"], rb["r_out"]
     # inner edge line all round the island
-    n = max(48, int(2 * math.pi * r_in))
+    n = max(48, int(2 * math.pi * r_in / 0.5))
     t = np.linspace(0, 2 * math.pi, n + 1)
     U = np.c_[np.cos(t), np.sin(t)]
     _strip(B, S, c + U * (r_in + 0.35), U, 0.15)
@@ -740,7 +778,7 @@ def _paint(B, S, rb):
         a0, a1 = hi + 0.6 / r_out, nlo - 0.6 / r_out
         if a1 - a0 < 1.0 / r_out:
             continue
-        t = np.linspace(a0, a1, max(2, int((a1 - a0) * r_out) + 1))
+        t = np.linspace(a0, a1, max(2, int((a1 - a0) * r_out / 0.5) + 1))
         U = np.c_[np.cos(t), np.sin(t)]
         _strip(B, S, c + U * (r_out - 0.35), U, 0.15)
     # give-way dashes across each entry lane, 0.6 m outside the ring edge: from the arm's centre to its right-hand

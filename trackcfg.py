@@ -267,7 +267,7 @@ TRACKS = {
         # the hills on the horizon (Somlo to the west, the Kab-hegy to the south-east): a coarse backdrop this far out
         backdrop_km=26.0,
         # merged map: no backdrop hills where the Bakony region has its own terrain (route + villages + Harskut road)
-        backdrop_cut=("cache_shared/ground_bakony2.npz", "cache_shared/ground_ajka_ext.npz", "cache_shared/ground_papa.npz"),
+        backdrop_cut=tuple("cache_v100/ground_%s.npz" % k for k in ("bakony2", "ajka_ext", "papa", "veszprem")),
         # merged map v88: the cells this terrain covers (cache_ajka/terrain_footprint.npz) - the ajka_ext region
         # drops what it built on them, so Ajka keeps Ajka, Padragkut, Urkut, Kislod and Varoslod as they were
         footprint_out=True,
@@ -309,12 +309,21 @@ if NAME == "papa":                                  # the north ring (its entry 
     import papa_cfg
     TRACKS["papa"] = dict(papa_cfg.ENTRY,
                           defer_to=[dict(footprint="../cache_ajka/terrain_footprint.npz", inset_cells=1),
-                                    dict(footprint="../cache_ajka_ext/terrain_footprint.npz", inset_cells=1)],
-                          fit_to=["out_ajka/ac_track/ajka_devecser_scenery.kn5", "out_ajka_ext/ac_track/ajka_ext_scenery.kn5"])
+                                    dict(footprint="../cache_ajka_ext/terrain_footprint.npz", inset_cells=1),
+                                    # v100: papa meets bakony2 at Beb and Csot
+                                    dict(footprint="../cache_bakony2/terrain_footprint.npz", inset_cells=1)],
+                          fit_to=["out_ajka/ac_track/ajka_devecser_scenery.kn5", "out_ajka_ext/ac_track/ajka_ext_scenery.kn5",
+                                  "out_bakony2/ac_track/bakony_region_scenery.kn5"])
+if NAME == "veszprem":                              # v100: the new region, built last (its entry is kept in veszprem_cfg.py)
+    import veszprem_cfg
+    TRACKS["veszprem"] = dict(veszprem_cfg.ENTRY)
+if NAME in TRACKS:                                  # v100: the corridors of the last roads (ajka_ext, bakony2)
+    import v100_extra
+    v100_extra.apply(NAME, TRACKS[NAME])
 if NAME not in TRACKS:
     raise SystemExit("unknown TRACK %r (have: %s)" % (NAME, ", ".join(TRACKS)))
 T = TRACKS[NAME]
-if NAME in ("ajka", "bakony2", "ajka_ext", "papa"):          # v91: the real fuel stations of this region (fuel.py)
+if NAME in ("ajka", "bakony2", "ajka_ext", "papa", "veszprem"):          # v91: the real fuel stations of this region (fuel.py)
     T["fuel_stations"] = NAME
 # the projected frame of the map (metres) and its country: UTM 33N / Hungary unless the map says otherwise
 CRS = int(T.get("crs", 32633))

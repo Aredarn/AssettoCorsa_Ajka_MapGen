@@ -199,7 +199,7 @@ def clear_mask(X, Y):
 # ------------------------------------------------------------------------------------------------- building
 from fuel_tex import BR, uv as _uv, sw as _sw  # noqa: E402
 
-ACC = {"mol": "lime", "devecser": "red", "shell": "yellow", "omv": "green", "oil": "red"}
+ACC = {"mol": "lime", "devecser": "red", "shell": "yellow", "omv": "green", "oil": "red", "avia": "red", "orlen": "red", "brenol": "blue"}
 
 
 class _Site:

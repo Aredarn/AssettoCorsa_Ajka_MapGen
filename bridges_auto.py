@@ -782,6 +782,12 @@ def build(B, S, rail=None):
         # piers: every ~24 m, up to 40 % of a span aside so none stands on a road or a track
         Ld = s[-1]
         nsp = max(1, int(math.ceil(Ld / 24.0)))
+        try:
+            import landmarks_v100 as LV_
+            if LV_.own_piers(d["ids"]):                    # Veszprem's viaduct stands on its arches
+                nsp = 1
+        except ImportError:
+            pass
         for q in range(1, nsp):
             s0, sp = Ld * q / nsp, Ld / nsp
             best = None

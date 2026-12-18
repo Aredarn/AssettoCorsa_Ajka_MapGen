@@ -126,6 +126,7 @@ VILLAGE_MAX_DIST = 900.0 # m: OSM place nodes further than this from the road ar
 N_START = 12             # AC_START_0..n  (Kunos tracks use 24; staggered grid, 7 m between rows)
 N_PIT = 12               # AC_PIT_0..n    (placeholders: there is no pit lane yet)
 START_ROW_M = 7.0        # distance between grid rows
+PIT_BACK_M = 110.0       # the pit slots stand behind the whole grid: the game's PIT marshal stood in the lane at the start
 START_LANE_M = 1.75      # grid slots alternate between +/- this lateral offset
 TRACK_TITLE = TC.T["title"]
 TRACK_DESC = TC.T["desc"] + TC.CREDITS + (TC.LIDAR_CREDIT if TC.T.get("dem_lidar") else "")
@@ -197,8 +198,56 @@ def load_json(path):
     return None
 
 
+_RELB = {}
+
+
+def _relation_buildings(data, name):
+    """(v100) the buildings OSM holds as multipolygon relations as closed ways, and the Microsoft outlines on them dropped"""
+    if not isinstance(data, dict) or "elements" not in data:
+        return data
+    import bldrel as _BR
+    if name in ("loop_osm.json", "osm_area.json", "town_osm.json"):
+        w_ = _BR.ways(data["elements"])
+        return dict(data, elements=list(data["elements"]) + w_) if w_ else data
+    if name in ("ms_buildings_area.json", "ms_buildings_add.json"):
+        if "w" not in _RELB:
+            d_ = {}
+            for fn_ in ("loop_osm.json", "osm_area.json", "town_osm.json"):
+                p_ = os.path.join(CACHE_DIR, fn_)
+                if os.path.exists(p_):
+                    with open(p_, encoding="utf-8") as f_:
+                        d_.update((q_["id"], q_) for q_ in _BR.ways(json.load(f_).get("elements", [])))
+            _RELB["w"] = list(d_.values())
+        bad_ = _BR.inside(data["elements"], _RELB["w"])
+        return dict(data, elements=[e_ for e_ in data["elements"] if e_["id"] not in bad_]) if bad_ else data
+    return data
+
+
+# side streets that end a few metres before the road they open on (OSM): way -> the road. Without the last metres the two got heights of their own
+# (v99, Bakonyszentkiraly (28459, 28896): a step of 1.5 m between Ady utca and Kossuth utca)
+JOIN_WAYS = {170928550: 277784402}
+
+
+def _join_ways(data, name):
+    if not name.endswith(".json") or not isinstance(data, dict) or not data.get("elements"):
+        return data
+    by = {e["id"]: e for e in data["elements"] if e.get("type") == "way" and (e["id"] in JOIN_WAYS or e["id"] in JOIN_WAYS.values())}
+    for a_, b_ in JOIN_WAYS.items():
+        g, h = (by.get(a_) or {}).get("geometry"), (by.get(b_) or {}).get("geometry")
+        if not g or not h:
+            continue
+        d_ = lambda p, q: math.hypot((p["lon"] - q["lon"]) * 75800.0, (p["lat"] - q["lat"]) * 111200.0)   # noqa: E731
+        k_, t_ = min(((k, q) for k in (0, -1) for q in h), key=lambda v: d_(g[v[0]], v[1]))
+        if 0.5 < d_(g[k_], t_) < 20.0:
+            by[a_]["geometry"] = [dict(t_)] + g if k_ == 0 else g + [dict(t_)]
+            by[a_].pop("nodes", None)
+    return data
+
+
 def _places_patch(data, name):
     """the OSM data as it is at the places the driver knows (places.py): applied to every OSM file the build reads"""
+    data = _relation_buildings(data, name)
+    data = _join_ways(data, name)
     if TC.T.get("fuel_stations") and name.endswith(".json") and isinstance(data, dict) and "elements" in data:
         import fuel as _FU                                  # the real fuel stations (fuel.py): forecourts and lanes
         data = _FU.patch(data, name)
@@ -866,10 +915,12 @@ def snap_roundabouts(x, y, step, ox, oy, to_m):
         return i_, float(d_[i_])
     out = []
     for rb in _TE.find_roundabouts(list(els.values()), to_local, nearest):
+        if rb.get("odd"):
+            continue
         c, R = rb["c"], rb["R"]
         d = np.hypot(x - c[0], y - c[1])
         near_ = d < R + 2.0
-        if near_.sum() < 14:
+        if near_.sum() < 8:                  # (14 left out two rings of Papa that the loop only touches: it cut across the island)
             continue
         # the run of samples round the ring (the loop passes each roundabout once); its core goes onto the circle at
         # evenly spaced angles, five samples (10 m) at each end stay free for the ease-in (a radial projection of the
@@ -877,7 +928,8 @@ def snap_roundabouts(x, y, step, ox, oy, to_m):
         idx_ = np.nonzero(near_)[0]
         if idx_[-1] - idx_[0] + 1 != len(idx_):                 # wraps over the start of the loop
             idx_ = np.r_[idx_[idx_ > len(x) // 2], idx_[idx_ <= len(x) // 2]]
-        core_ = idx_[5:-5]
+        k_ = min(5, max(1, len(idx_) // 4))
+        core_ = idx_[k_:-k_]
         th = np.unwrap(np.arctan2(y[core_] - c[1], x[core_] - c[0]))
         th = np.linspace(th[0], th[-1], len(core_))
         arc = np.zeros(len(x), bool)
@@ -2351,6 +2403,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 _ST.solve_heights(S_st, zfun_st, lambda P_: nearest_many(kd, np.asarray(P_, float)), hw,
                                   lam=float(TC.T.get("street_lambda", 400.0)), log=log, planes=planes_, obs=obs_,
                                   w_obs=5.0, pins=pins_)
+        _ST.level_paths(S_st, lambda P_: nearest_many(kd, np.asarray(P_, float)), zr, hw, log=log)
         import touge as _TG
         _TG.bank(S_st, log=log)
         st_idx = _ST.Index(S_st)
@@ -2620,6 +2673,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 wb_ = _ST.loop_w(de_)
                 cap_ = cap_ * (1 - wb_) + (np.asarray(zl_) - 0.03) * wb_
             ok_ = np.isfinite(cap_)
+            cap_ = cap_ + np.where(NET_.field_at(S_st, pts[on_]) > 0.1, NET_.EDGE_LOW, 0.0) if NET_ is not None else cap_
             hi_ = ok_ & (zp[on_] > cap_ + 0.005)
             mx_ = float((zp[on_] - cap_)[hi_].max()) if hi_.any() else 0.0
             zp[on_[hi_]] = cap_[hi_]
@@ -2649,6 +2703,8 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         edge_b_ = ~in_rb_b_ & (np.roll(in_rb_b_, 1) | np.roll(in_rb_b_, -1))
         dz_b_ = np.where(in_rb_b_, 0.12, np.where(edge_b_, 0.02, 0.0))
         zb = np.r_[zr - dz_b_, zr - dz_b_]
+        if S_rb.get("rbs"):
+            pts, zp = _RB.island_ground(S_rb, pts, zp, log=log)
     WAT = None
     if TC.T.get("water") and det_prep is not None:
         # lakes and streams (water.py): their beds in the ground, before it is triangulated
@@ -3297,7 +3353,16 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
 
     # terrain chunks
     Vt = np.c_[ov, vz - base]
-    cell = np.floor(Vt[tri].mean(axis=1)[:, :2] / CHUNK_TERRAIN_M).astype(np.int64)
+    # (v100) smooth borders between the materials: the drawn triangles are cut along them; Vt, tri, tcls stay as they are
+    Vd, trid, tclsd, srcd = Vt, tri, tcls, np.arange(len(tri))
+    if TC.T.get("smooth_borders", True):
+        import classcut as _CC
+        fix_ = (tcls == 2) | ((tcls == PAVE_IDX) if PAVE_IDX is not None else False)
+        if WAT is not None and lu is not None:
+            fix_ = fix_ | bed_
+        Vd, trid, tclsd, srcd = _CC.cut(Vt, tri, tcls, fix_)
+        log("ground borders smoothed: %d -> %d triangles" % (len(tri), len(trid)))
+    cell = np.floor(Vt[tri].mean(axis=1)[:, :2] / CHUNK_TERRAIN_M).astype(np.int64)[srcd]
     keys, inv = np.unique(cell, axis=0, return_inverse=True)
     inv = inv.ravel()
     nt = 0
@@ -3319,15 +3384,15 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         log("open streets: %d terrain triangles made solid along the streets" % int((st_near & (cdk >= PHYSICS_DIST)).sum()))
     for ci in range(len(keys)):
         sel_all = np.where(inv == ci)[0]
-        near = (cdk[sel_all] < PHYSICS_DIST) | st_near[sel_all]
+        near = (cdk[srcd[sel_all]] < PHYSICS_DIST) | st_near[srcd[sel_all]]
         # terrain close to the road is collision geometry (NNGRASS); the rest is only drawn (TERRAIN_nnn).
         # Real tracks keep collision at ~170k triangles, so the far terrain must not be physics.
         for part, is_phys in ((sel_all[near], True), (sel_all[~near], False)):
             if len(part) == 0:
                 continue
-            f = tri[part]
+            f = trid[part]
             used, loc = np.unique(f, return_inverse=True)
-            V = Vt[used]
+            V = Vd[used]
             F = loc.reshape(-1, 3)
             UV = V[:, :2] / TEX_TERRAIN
             if is_phys:
@@ -3337,7 +3402,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             else:
                 nm = "TERRAIN_%03d" % n_far
                 n_far += 1
-            exp_objs.append(make_obj(nm, V, F, uv_vertex=UV, mats=terrain_mats, face_mat=tcls[part], smooth=True))
+            exp_objs.append(make_obj(nm, V, F, uv_vertex=UV, mats=terrain_mats, face_mat=tclsd[part], smooth=True))
     log("terrain: %d collision chunk(s) (%d triangles within %.0f m of the road), %d visual-only chunk(s)" %
         (nt, near_tris, PHYSICS_DIST, n_far))
 
@@ -3530,6 +3595,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                        area_elements=((load_json(os.path.join(CACHE_DIR, "osm_area.json")) or {}).get("elements")
                                       if TC.T.get("town_extras") else None),
                        step=step, ground=ground_fn, to_local=to_local,
+                       has_ground=lambda a_, b_: bvh_ground.ray_cast((a_, b_, gz_top), (0.0, 0.0, -1.0))[0] is not None,
                        ditch_out=(DITCH_FROM + DITCH_WIDTH) if ditch is not None else 0.0)
             ctx["city_centres"] = []
             for la_, lo_, r_ in TC.T.get("city_centres", ()):
@@ -3638,6 +3704,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
 
     stage("shoulders")
     # ---- pale limestone gravel shoulder along both road edges (shoulder.py)
+    got_sh_ = None
     if SHOULDER and TC.T.get("shoulder", True):
         try:
             import shoulder as SH
@@ -3667,6 +3734,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                                          mat=mat_sh))
                 n_sh += 1
             log("shoulder: %.1f km of gravel strip (%d chunks)" % (len(Fsh) / 4 * step / 1000, n_sh))
+            got_sh_ = (Vsh, Fsh, Ish)
             if SIDEWALKS and lu is not None:
                 sm = np.zeros((N, 2), bool)
                 for si_, side in enumerate((1.0, -1.0)):
@@ -3731,6 +3799,37 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             import traceback
             log("SHOULDER failed:", e)
             traceback.print_exc()
+
+    try:
+        # where no gravel runs along the edge (junctions, the approaches of roundabouts, towns, forest roads) the asphalt
+        # has a side face of its own: 10-17 cm over the grass one saw through under it
+        got_ = np.zeros((2, N), bool)
+        if got_sh_ is not None and len(got_sh_[1]):
+            q0_ = got_sh_[1].min(1)
+            got_[(q0_ >= len(got_sh_[0]) // 2).astype(int), got_sh_[2][q0_]] = True
+        for si_, sd_ in enumerate((1.0, -1.0)):
+            j_ = np.nonzero(~got_[si_, :-1] & ~in_rb[:-1] & ~in_rb[1:])[0]
+            ex_, ey_ = x + sd_ * nx * hwv, y + sd_ * ny * hwv
+            T_ = np.c_[ex_, ey_, zrb + 0.0]
+            for c_ in np.unique(j_ // per):
+                k_ = j_[j_ // per == c_]
+                a_, b_ = T_[k_], T_[k_ + 1]
+                dn_ = np.array([0.0, 0.0, 0.35])
+                Q_ = np.stack([a_, b_, b_ - dn_, a_ - dn_], 1).reshape(-1, 3)
+                v0_ = s_arc[k_] / 4.0 - math.floor(s_arc[k_[0]] / 4.0)
+                v1_ = v0_ + step / 4.0
+                U_ = np.stack([np.c_[v0_ * 0, v0_], np.c_[v0_ * 0, v1_], np.c_[v0_ * 0 + 0.3, v1_], np.c_[v0_ * 0 + 0.3, v0_]], 1).reshape(-1, 2)
+                o_ = np.arange(len(k_))[:, None] * 4
+                # outwards: along the road with the outside on the right (n points left) or on the left
+                out_ = sd_ * (nx[k_] * (b_ - a_)[:, 1] - ny[k_] * (b_ - a_)[:, 0])
+                f1_, f2_ = np.vstack([o_ + [0, 2, 1], o_ + [0, 3, 2]]), np.vstack([o_ + [0, 1, 2], o_ + [0, 2, 3]])
+                F_ = np.where((np.tile(out_, 2) > 0)[:, None], f1_, f2_)
+                exp_objs.append(make_obj("SHOULDER_S%d_%03d" % (si_, int(c_)), Q_, F_, uv_vertex=U_, mat=mat_road))
+            log("road sides without a shoulder: %.1f km (%s)" % (len(j_) * step / 1000, "left" if sd_ > 0 else "right"))
+    except Exception as e:  # noqa
+        import traceback
+        log("road sides failed:", e)
+        traceback.print_exc()
 
     stage("fields and shrubs")
     # ---- open-land vegetation and crop rows from the real land use
@@ -3928,7 +4027,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         skeys = [k for k in ("fir_a", "fir_b", "fir_c", "beech_a", "beech_b", "oak_a", "beechf_a", "beechf_b", "oakf_a",
                              "bkbeech_a", "bkbeech_b", "bkhorn_a", "bkoak_a", "bkbeech_a2", "bkhorn_a2",
                              "bkbeech_a_aut", "bkbeech_b_aut", "bkhorn_a_aut", "bkoak_a_aut", "bkbeech_a2_aut", "bkhorn_a2_aut",
-                             "beechf_a_aut") if k in sprites]
+                             "beechf_a_aut") if k in sprites and not k.endswith("_aut")]
         have_sapling = any(k in sprites for k in ("beech_a", "beech_b", "oak_a"))
         if "broad_a" in sprites:
             skeys.append("broad_a")                      # also the fruit trees and bushes of the open land
@@ -3941,14 +4040,14 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         have_bk = all(k in sprites for k in ("bkbeech_a", "bkbeech_b", "bkhorn_a", "bkoak_a"))
         # Bakony woods: beech dominant on the hills, hornbeam and sessile / Turkey oak mixed in (ambientCG-leaf bakes);
         # the older bakes stay as a little variety
-        BROAD_W = {"beech_a": 0.03, "beech_b": 0.02, "oak_a": 0.03, "beechf_a": 0.12 if have_bk else 0.65,
-                   "beechf_b": 0.02 if have_bk else 0.10, "oakf_a": 0.0 if have_bk else 0.04,
+        BROAD_W = {"beech_a": 0.03, "beech_b": 0.02, "oak_a": 0.03, "beechf_a": 0.0 if have_bk else 0.65,       # (v100: its crown was cut off in a line)
+                   "beechf_b": 0.0 if have_bk else 0.10, "oakf_a": 0.0 if have_bk else 0.04,
                    "bkbeech_a": 0.18, "bkbeech_b": 0.20, "bkhorn_a": 0.14, "bkoak_a": 0.06,
                    "bkbeech_a2": 0.12 if "bkbeech_a2" in sprites else 0.0, "bkhorn_a2": 0.10 if "bkhorn_a2" in sprites else 0.0,
                    "broad_a": 0.0 if have_sapling else 1.0,
                    "shrub_a": 0.0, "shrub_b": 0.0, "shrub_c": 0.0, "bush_a": 0.0, "bush_b": 0.0, "fern_a": 0.0,
                    "nettle_a": 0.0, "tallgrass_a": 0.0}
-        AUT = 0.2                                            # a fifth of the crowns turning
+        AUT = 0.0                                            # summer (the user, v100: no orange trees)
         for k_ in list(BROAD_W):
             if k_ + "_aut" in sprites:
                 BROAD_W[k_ + "_aut"] = BROAD_W[k_] * AUT
@@ -4383,7 +4482,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         for k in range(N_PIT):
             # no pit lane on a public road: the spawn points (practice / hotlap) are the grid slots on the road,
             # so you start right at the village
-            empty("AC_PIT_%d" % k, *at(i0 - int((8.0 + START_ROW_M * k) / step),
+            empty("AC_PIT_%d" % k, *at(i0 - int((PIT_BACK_M + START_ROW_M * k) / step),
                                        -START_LANE_M if k % 2 == 0 else START_LANE_M))
 
     # one layout per village on the loop (cache/places_near_loop.json, OSM place nodes), each with its own start
@@ -4451,7 +4550,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             for k in range(N_START):
                 empty("AC_START_%d" % k, *at(ia_ - int((8.0 + START_ROW_M * k) / step), START_LANE_M if k % 2 == 0 else -START_LANE_M))
             for k in range(N_PIT):
-                empty("AC_PIT_%d" % k, *at(ia_ - int((8.0 + START_ROW_M * k) / step), -START_LANE_M if k % 2 == 0 else START_LANE_M))
+                empty("AC_PIT_%d" % k, *at(ia_ - int((PIT_BACK_M + START_ROW_M * k) / step), -START_LANE_M if k % 2 == 0 else START_LANE_M))
             slug_ = "%02d_%s" % (len(layout_dummies) + 1, _DT.slugify(sp_["name"]))
             layout_dummies[slug_] = (sp_["name"], ia_, kn5_dummies[before:])
             del kn5_dummies[before:]

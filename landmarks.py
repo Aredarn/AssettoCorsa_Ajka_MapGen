@@ -23,6 +23,8 @@ ABBEY_NAMES = ("Nagyboldogasszony-templom",)
 ZIRC_SQUARE = (47.26345, 17.87233)         # Rakoczi ter: the abbey church's facade faces it
 
 
+EMPTY_LOTS = (29488908,)          # no parked cars: the drift place of spots.py (Papa, the big car park)
+
 def _db():
     import detail_build
     return detail_build
@@ -607,7 +609,7 @@ def build_extras(B, elements, to_local, extra_cross=()):
                     if not any(np.hypot(*(c - q)) < 40 for q in fuel_done):
                         fuel_station(B, c, None, t)
                         fuel_done.append(c)
-                if t.get("amenity") == "parking" and a > 0:
+                if t.get("amenity") == "parking" and a > 0 and int(e["id"]) not in EMPTY_LOTS:
                     import cars
                     _, dl_ = B.nearest(*P[:-1].mean(0))
                     lt_ = next((l_ for l_ in (B.S or {}).get("lots") or () if l_["id"] == int(e["id"])), None)

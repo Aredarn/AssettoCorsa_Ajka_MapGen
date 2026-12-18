@@ -7,7 +7,10 @@ import numpy as np
 
 W = H = 2048
 BR = ["mol", "shell", "omv", "mpetrol", "agip", "oil", "agip_white", "devecser"]
-WORD = dict(mol="MOL", shell="Shell", omv="OMV", mpetrol="MPetrol", agip="Agip", oil="OIL!", agip_white="Agip", devecser="MOL")
+# the atlas has eight brand slots: a region that needs another brand gets it in the slot of one it has not (v100)
+SWAP = {"papa": {"devecser": "avia"}, "veszprem": {"devecser": "avia", "mpetrol": "orlen", "agip": "brenol"}}
+BR = [SWAP.get(os.environ.get("TRACK", "").strip().lower(), {}).get(b, b) for b in BR]
+WORD = dict(mol="MOL", shell="Shell", omv="OMV", mpetrol="MPetrol", agip="Agip", oil="OIL!", agip_white="Agip", devecser="MOL", avia="AVIA", orlen="ORLEN", brenol="Brenol")
 # fascia ground, text, stripe, accent, pump body
 LOOK = dict(mol=((0, 128, 88), (255, 255, 255), (150, 200, 30), (140, 198, 40), (225, 228, 226)),
             shell=((250, 200, 20), (214, 38, 30), (224, 84, 28), (250, 200, 20), (240, 240, 236)),
@@ -16,6 +19,9 @@ LOOK = dict(mol=((0, 128, 88), (255, 255, 255), (150, 200, 30), (140, 198, 40), 
             agip=((246, 200, 20), (20, 20, 20), (200, 30, 34), (246, 200, 20), (236, 236, 230)),
             oil=((232, 232, 228), (206, 30, 40), (206, 30, 40), (206, 30, 40), (232, 234, 236)),
             agip_white=((232, 224, 206), (20, 20, 20), (246, 200, 20), (246, 200, 20), (236, 236, 230)),
+            avia=((206, 30, 40), (255, 255, 255), (238, 238, 234), (206, 30, 40), (236, 236, 232)),
+            orlen=((214, 28, 36), (255, 255, 255), (238, 238, 234), (214, 28, 36), (232, 234, 236)),
+            brenol=((30, 84, 160), (255, 255, 255), (246, 200, 20), (30, 84, 160), (236, 236, 232)),
             devecser=((20, 138, 76), (255, 255, 255), (206, 34, 40), (206, 34, 40), (230, 232, 230)))
 SW = dict(white=(238, 238, 234), light=(212, 213, 210), grey=(150, 152, 152), dark=(72, 74, 76), black=(26, 27, 28),
           metal=(172, 176, 178), concrete=(158, 154, 146), yellow=(246, 200, 20), red=(204, 32, 34), lime=(140, 198, 40),
@@ -74,7 +80,7 @@ def make_textures(tex):
                 rect(x0, y + 98, x1, y + 111, (238, 238, 232) if b == "agip" else acc)
             elif b == "agip_white":
                 rect(x0, y + 84, x1, y + 111, acc)
-            elif b == "omv":
+            elif b in ("omv", "avia", "orlen", "brenol"):
                 rect(x0, y + 92, x1, y + 111, stripe)
         tx = dict(mol=(480, 760), mpetrol=(80, 680)).get(b, (60, 480))
         text(tx[0], y + 6, tx[1], y + 88, WORD[b], txc, 0.8)
@@ -100,7 +106,7 @@ def make_textures(tex):
         x0, y0 = 168 * i, 1664
         rect(x0, y0, x0 + 167, y0 + 383, body)
         rect(x0, y0, x0 + 167, y0 + 60, acc)
-        text(x0 + 8, y0 + 4, x0 + 160, y0 + 58, WORD[b], (255, 255, 255) if b in ("mol", "omv", "oil", "devecser") else (40, 40, 40), 0.6)
+        text(x0 + 8, y0 + 4, x0 + 160, y0 + 58, WORD[b], (255, 255, 255) if b in ("mol", "omv", "oil", "devecser", "avia", "orlen", "brenol") else (40, 40, 40), 0.6)
         rect(x0 + 22, y0 + 74, x0 + 146, y0 + 160, (40, 44, 46))
         for k in range(3):
             rect(x0 + 30, y0 + 80 + 26 * k, x0 + 138, y0 + 100 + 26 * k, (168, 184, 168))

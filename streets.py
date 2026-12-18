@@ -414,6 +414,66 @@ PHOTO_SPREAD = 45.0            # m over which a photo-measured error of the elev
 SMOOTH_IT, SMOOTH_MAX = 8, 0.9      # street centre lines: smoothing passes, largest shift (m)
 
 
+RING_GAP = 2.0                  # grass between a roundabout's outer edge and a cycle path that runs round it (m)
+
+
+def _paths_round_rings(ways, elements, to_local, log=print):
+    """a cycle path mapped right along a roundabout is moved out behind a strip of grass (it lay on the ring's edge and melted
+    into it: a straight side instead of the round one). Its ends (crossings, other paths) stay where they are"""
+    import town_extras as TE_
+    n_ = 0
+    for rb in TE_.find_roundabouts(elements, to_local, lambda a_, b_: (0, 0.0)):
+        if rb["odd"]:
+            continue
+        R = rb["R"]
+        r_out = R + (3.5 if R >= 10.0 else 3.0)                # (roundabouts.registry's ring width)
+        for w in ways:
+            P = w["P"]
+            if w["cls"] != "cycleway" or len(P) < 4:
+                continue
+            D = P - rb["c"]
+            d = np.hypot(D[:, 0], D[:, 1])
+            lim = r_out + RING_GAP + w["w"] / 2
+            if d.min() > lim or d.min() < R or (d < lim).sum() < 3:
+                continue
+            s = np.r_[0, np.cumsum(np.hypot(*np.diff(P, axis=0).T))]
+            t = np.clip(np.minimum(s, s[-1] - s) / 6.0, 0.0, 1.0)
+            k = 1.5                                            # smooth maximum of the path's own distance and the limit
+            dn = k * np.logaddexp(d / k, lim / k)
+            dn = np.where(d > lim + 4 * k, d, dn)
+            w["P"] = rb["c"] + D * ((d + (dn - d) * t * t * (3 - 2 * t)) / d)[:, None]
+            n_ += 1
+    if n_:
+        log("cycle paths moved out round a roundabout: %d" % n_)
+
+
+def _odd_rings(ways, elements, to_local, log=print):
+    """rings that are no circle in reality keep their own line, eased into a curve, at a ring's full width"""
+    import town_extras as TE_
+    for rb in TE_.find_roundabouts(elements, to_local, lambda a_, b_: (0, 0.0)):
+        if not rb["odd"]:
+            continue
+        for w in ways:
+            P = w["P"]
+            if not w.get("ring") or len(P) < 4 or \
+                    np.hypot(P[:, None, 0] - rb["pts"][None, :, 0], P[:, None, 1] - rb["pts"][None, :, 1]).min(1).max() > 8.0:
+                continue
+            w["w"] = max(w["w"], 6.0)
+            s_ = np.r_[0, np.cumsum(np.hypot(*np.diff(P, axis=0).T))]
+            q_ = np.linspace(0.0, s_[-1], max(5, int(round(s_[-1] / 2.0)) + 1))
+            P = np.c_[np.interp(q_, s_, P[:, 0]), np.interp(q_, s_, P[:, 1])]
+            closed = np.hypot(*(P[0] - P[-1])) < 0.5
+            for sgn in [0.6, -0.62] * 25:                     # (there and back: rounds the corners, does not shrink the ring)
+                if closed:
+                    K = P[:-1]
+                    K = K + sgn * (0.5 * (np.roll(K, 1, 0) + np.roll(K, -1, 0)) - K)
+                    P = np.vstack([K, K[:1]])
+                else:
+                    P[1:-1] = P[1:-1] + sgn * (0.5 * (P[:-2] + P[2:]) - P[1:-1])
+            w["P"] = P
+            log("odd ring at (%.0f, %.0f): way %d on its own line, %.1f m wide" % (rb["c"][0], rb["c"][1], w["id"], w["w"]))
+
+
 def _smooth_lines(ways):
     """OSM streets are polylines with a corner at every node; drawn as they are, kerbs turn in angles. Every centre
     line is eased into a curve (8 passes over the 3 m samples, ~10-15 m long, shifted at most 0.9 m), through the
@@ -578,6 +638,8 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
     if side:
         log("open streets: %d cycle paths beside a carriageway (%.1f km) kept off the road surface" % (
             len(side), sum(float(np.hypot(*np.diff(s["P"], axis=0).T).sum()) for s in side) / 1000))
+    _odd_rings(ways, elements, to_local, log)
+    _paths_round_rings(ways, elements, to_local, log)
     _smooth_lines(ways)
     import dual as DU_
     DU_.apply(ways, log=log)                           # dual carriageways: both sides on one smooth axis
@@ -646,6 +708,30 @@ def zline(S, zfun, sigma_m=8.0):
         w["z"] = z
     if S["ways"]:
         S["sz"] = np.concatenate([w["z"] for w in S["ways"]])
+
+
+def level_paths(S, near_loop, z_loop, hw, log=print):
+    """a cycle path beside the main road keeps to that road's height (v99, road 82: it climbed two humps of 2 m with bare
+    sides, 7 m from the carriageway): within 18 m of the edge at most 0.15 m + 8 % of the gap above / below it"""
+    k0 = n = 0
+    ker = np.hanning(15)[1:-1]
+    ker /= ker.sum()
+    for w in S["ways"]:
+        m = len(w["P"])
+        if w["cls"] == "cycleway" and not w.get("bridge") and m > 3:
+            i, d = near_loop(w["P"])
+            gap = np.maximum(0.0, np.asarray(d, float) - hw - w["w"] / 2)
+            zl, z = np.asarray(z_loop, float)[i], np.array(w["z"], float)
+            room = np.where(gap < 18.0, 0.15 + 0.08 * gap, 1e9)
+            q = np.clip(z, zl - room, zl + room)
+            if np.abs(q - z).max() > 0.05:
+                c = np.r_[np.full(6, (q - z)[0]), q - z, np.full(6, (q - z)[-1])]       # the correction eased in over ~20 m
+                z2 = z + np.convolve(c, ker, mode="valid")
+                n += int((np.abs(z2 - z) > 0.05).sum())
+                w["z"] = z2
+                S["sz"][k0:k0 + m] = z2
+        k0 += m
+    log("cycle paths: %d samples brought to the height of the main road beside them" % n)
 
 
 def solve_heights(S, zfun, near_loop, hw_loop, lam=400.0, log=print, planes=(), obs=None, w_obs=4.0, pins=None):
@@ -2124,6 +2210,26 @@ TOWN_CLASSES = ("primary", "secondary", "tertiary", "unclassified", "residential
                 "primary_link", "secondary_link", "tertiary_link")
 
 
+def among_houses(B, P, reach=50.0, least=3):
+    """which points of a country road run through a village: at least `least` buildings within `reach` m, on runs of 60 m"""
+    H = getattr(B, "bld_xy", None)
+    P = np.asarray(P, float)
+    if H is None or not len(H):
+        return np.zeros(len(P), bool)
+    lo, hi = P.min(0) - reach, P.max(0) + reach
+    H = H[((H > lo) & (H < hi)).all(1)]
+    if len(H) < least:
+        return np.zeros(len(P), bool)
+    m = np.concatenate([(np.hypot(P[s:s + 2000, None, 0] - H[None, :, 0], P[s:s + 2000, None, 1] - H[None, :, 1]) < reach).sum(1)
+                        for s in range(0, len(P), 2000)]) >= least
+    L = np.r_[0, np.cumsum(np.hypot(*np.diff(P, axis=0).T))]
+    e = np.diff(np.r_[0, m.astype(int), 0])
+    for a, b in zip(np.nonzero(e == 1)[0], np.nonzero(e == -1)[0]):
+        if L[b - 1] - L[a] < min(60.0, 0.6 * L[-1]):
+            m[a:b] = False
+    return m
+
+
 def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
     """what every Hungarian village / town street has: concrete lamp-and-power poles along one side (lamps lit at
     night), and a concrete footpath behind a grass strip on both sides of the streets in the towns"""
@@ -2146,7 +2252,12 @@ def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
             _rural_trees(B, S, w, n, near_loop)       # (with the tree cover's woods along them: no rows)
         if w.get("gravel") and w["id"] in forest_:
             continue                                   # a gravel forest track (the spoil heap): no lamps, no path
-        if w["cls"] not in TOWN_CLASSES or len(w["P"]) < 3 or n in rb_rings_f or w.get("touge") or w.get("rural"):
+        in_vil = None
+        if (w.get("touge") or w.get("rural")) and w["cls"] in TOWN_CLASSES and len(w["P"]) >= 3 and n not in rb_rings_f:
+            in_vil = among_houses(B, w["P"])           # (v100: ten villages on the country roads had no lamp at all)
+            if not in_vil.any():
+                continue
+        elif w["cls"] not in TOWN_CLASSES or len(w["P"]) < 3 or n in rb_rings_f:
             # (a roundabout ring: its footpath and poles would stand on the island; a country road has none)
             continue
         P = w["P"]
@@ -2158,6 +2269,9 @@ def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
         # poles (collected first, drawn below once the lines between them are known)
         for t in np.arange(lamp_every * 0.5, L[-1], lamp_every):
             k = int(min(np.searchsorted(L, t), len(P) - 1))
+            if in_vil is not None and not in_vil[k]:
+                prev_pole = None
+                continue
             # (behind the footpath, not in its middle)
             po = 1.4 if not w.get("town") or net_ is None else 2.3 if w["cls"] in MARKED else 2.65
             q = P[k] + nrm[k] * side * (half + po)
@@ -2175,7 +2289,7 @@ def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
             if prev_pole is not None and 20.0 < float(np.hypot(*(q - poles_[prev_pole][0]))) < 62.0:
                 links_.add((prev_pole, len(poles_) - 1))
             prev_pole = len(poles_) - 1
-        if not walk:
+        if not walk or in_vil is not None:
             continue
         # footpaths (towns only: within the town radius of a centre)
         if not w.get("town"):

@@ -48,6 +48,9 @@ def _num(s, default):
         return default
 
 
+ODD = 0.1
+
+
 def find_roundabouts(elements, to_local, nearest):
     """-> [dict(c=(x, y), R, pts=ring vertices)] for the roundabouts our road passes through"""
     segs = []
@@ -80,7 +83,9 @@ def find_roundabouts(elements, to_local, nearest):
             continue
         if min(nearest(float(p[0]), float(p[1]))[1] for p in C) > 10.0:
             continue
-        out.append(dict(c=np.array([cx + m[0], cy + m[1]]), R=float(R), pts=C))
+        dev = float(np.abs(np.hypot(Q[:, 0] - cx, Q[:, 1] - cy) - R).max())
+        # odd: no circle in reality (Palma utca's oval, Veszprem's drop): keeps its own line, built as a street ring
+        out.append(dict(c=np.array([cx + m[0], cy + m[1]]), R=float(R), pts=C, dev=dev, odd=dev > ODD * R))
     return out
 
 
@@ -139,8 +144,10 @@ def cyl(B, mat, c, r0, r1, z0, z1, sides=12, cap=True, tile=4.0, group="vis"):
         B.g.add(mat, V, F, [(0.5, 0.5)] + [(0.5 + 0.5 * math.cos(a), 0.5 + 0.5 * math.sin(a)) for a in ang], group)
 
 
-def strip(B, pts, width, zfun, mat="det_asphalt", group="road", tile=(2.52, 12.0)):
-    """flat ribbon along a polyline; zfun(x, y) -> surface height. Pieces over our own carriageway are left out."""
+def strip(B, pts, width, zfun, mat="det_asphalt", group="road", tile=(2.52, 12.0), sides=None):
+    """flat ribbon along a polyline; zfun(x, y) -> surface height. Pieces over our own carriageway are left out.
+    sides: slopes of this width down into the ground on both sides (the ribbon hung 7-8 cm over the grass, open below);
+    then pieces beyond the built ground are left out as well"""
     pts = np.asarray(pts, float)
     if len(pts) < 2:
         return 0.0
@@ -154,14 +161,25 @@ def strip(B, pts, width, zfun, mat="det_asphalt", group="road", tile=(2.52, 12.0
             q = pts[k] + nrm[k] * (width / 2) * s
             V.append((q[0], q[1], zfun(q[0], q[1])))
             UV.append(((s + 1) / 2 * width / tile[0], L[k] / tile[1]))
+    n2 = len(V)
+    has = B.c.get("has_ground") if sides else None
+    if sides:
+        for k in range(len(pts)):
+            for s in (-1, 1):
+                q = pts[k] + nrm[k] * (width / 2 + sides) * s
+                V.append((q[0], q[1], min(B.ground(q[0], q[1]), V[2 * k + (s + 1) // 2][2]) - 0.06))
+                UV.append(((width + (s * (width + 2 * sides))) / 2 / tile[0], L[k] / tile[1]))
     F = []
     for k in range(len(pts) - 1):
         m = (pts[k] + pts[k + 1]) / 2
         i, dd = B.nearest(float(m[0]), float(m[1]))
-        if dd < B.hw_at(i) - 0.5:
+        if dd < B.hw_at(i) - 0.5 or (has is not None and not has(float(m[0]), float(m[1]))):
             continue
         a, b, c, e = 2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 3
         F += [[a, c, e], [a, e, b]]
+        if sides:
+            for o in (0, 1):
+                F += [[n2 + a + o, n2 + c + o, c + o], [n2 + a + o, c + o, a + o]]
     if not F:
         return 0.0
     V, F = np.array(V), np.array(F)
@@ -332,7 +350,7 @@ def cycleways(B, elements, to_local):
         if P is None:
             continue
         Q, _ = _resample(P, 3.0)
-        n_m += strip(B, Q, 2.6, lambda px, py: B.ground(px, py) + 0.07, group="vis", tile=(2.6, 8.0))
+        n_m += strip(B, Q, 2.6, lambda px, py: B.ground(px, py) + 0.07, group="vis", tile=(2.6, 8.0), sides=0.2)
     B.notes["cycleway_m"] = int(n_m)
 
 
@@ -344,7 +362,7 @@ def farm_tracks(B, ways):
         if w["tags"].get("highway") != "track":
             continue
         Q, _ = _resample(w["line"], 3.0)
-        n_m += strip(B, Q, 3.0, lambda px, py: B.ground(px, py) + 0.08, mat="det_gravel", group="vis", tile=(3.0, 6.0))
+        n_m += strip(B, Q, 3.0, lambda px, py: B.ground(px, py) + 0.08, mat="det_gravel", group="vis", tile=(3.0, 6.0), sides=0.35)
     B.notes["farm_track_m"] = int(n_m)
 
 
@@ -500,11 +518,38 @@ def _far_ok(B, c, reach=FAR_REACH):
     return B.hw + 8.0 < d < reach
 
 
+# chimneys OSM has but the place has not (the user, v99: none in the middle of Papa)
+# (aerial photo, bridges/v100/chim.jpg: 173671055 / 173671021 are rows of small tanks, at the others nothing stands any more)
+NO_CHIMNEY = {1247821433, 2092322806, 173671055, 173671021, 173679396, 174633212, 9370966432, 2973687829}
+# heights found by looking (Street View / aerial shadow), m; everything else without a height tag is a low boiler house stack
+# Ajka from the shadow and the lean of one photo, +-15 %: the power plant's two, the glass works' one
+CHIMNEY_H = {7057243985: 50.0, 11265001812: 25.0, 3762192095: 25.0, 320532071: 100.0, 320532069: 100.0, 173672829: 95.0,
+             173665855: 26.0, 8555092173: 35.0, 8555092174: 35.0, 3052372923: 35.0, 2973688243: 30.0, 9231262591: 12.0, 13931621317: 10.0}
+COOLING = {173665855}                                        # an open round tower as wide as its outline, no chimney
+CHIMNEY_DEFAULT = 18.0
+
+
+def lookout(B, c, h):
+    """a wooden lookout tower: four legs, a platform every ~4 m, a railing and a tent roof"""
+    zg, s = B.ground(*c) - 0.4, max(1.2, h * 0.13)
+    top, n_p = zg + h - 2.6, max(1, int((h - 2.6) // 4.0))
+    for a in (-1, 1):
+        for b in (-1, 1):
+            B.g.tube("det_wood", [(c[0] + a * s, c[1] + b * s, zg), (c[0] + a * s * 0.75, c[1] + b * s * 0.75, zg + h - 0.5)], 0.13)
+    for k in range(1, n_p + 1):
+        f = 1.0 - 0.25 * k / n_p
+        B.g.box("det_wood", (c[0], c[1], zg + (top - zg) * k / n_p), (2 * s * f + 0.4, 2 * s * f + 0.4, 0.14), bottom=True)
+    w = s * 0.75 + 0.2
+    for a, b, l, d in ((0, -w, 2 * w, 0.08), (0, w, 2 * w, 0.08), (-w, 0, 0.08, 2 * w), (w, 0, 0.08, 2 * w)):
+        B.g.box("det_wood", (c[0] + a, c[1] + b, top + 0.14), (l, d, 1.0), bottom=True)
+    cyl(B, "det_roof_grey", c, (w + 0.4) * 1.41, 0.05, zg + h - 0.6, zg + h + 0.9, sides=4, cap=False)
+
+
 def skyline(B, area_elements, known_ids, to_local):
     """chimneys, tanks, silos, water towers, masts and the large buildings beyond the detail corridor"""
     import detail_build as DB
     import landmarks as LM
-    n = dict(chimney=0, tank=0, water_tower=0, mast=0, far_buildings=0)
+    n = dict(lookout=0, chimney=0, tank=0, water_tower=0, mast=0, far_buildings=0)
     for e in area_elements:
         t = e.get("tags", {})
         mm = t.get("man_made")
@@ -524,9 +569,20 @@ def skyline(B, area_elements, known_ids, to_local):
         if not _far_ok(B, c, SKY_REACH if tall else FAR_REACH):
             continue
         if mm == "chimney":
-            h = _num(t.get("height"), 85.0)
-            r = 3.4 if P is None else max(2.0, min(6.0, float(np.abs(P - c).max())))
+            if e["id"] in NO_CHIMNEY:
+                continue
+            h = CHIMNEY_H.get(e["id"], _num(t.get("height"), CHIMNEY_DEFAULT))
+            r = min(3.4, h * 0.045) if P is None else max(0.5, min(6.0, h * 0.06, float(np.abs(P - c).max())))
             zg = B.ground(*c) - 0.5
+            if e["id"] in COOLING and P is not None:
+                r = float(np.hypot(*(P - c).T).mean())
+                cyl(B, "det_concrete", c, r, r * 0.92, zg, zg + h, sides=20, cap=False, tile=6.0)
+                n["chimney"] += 1
+                continue
+            if h < 60.0:                                        # no aviation bands on a low one
+                cyl(B, "det_concrete", c, r, r * 0.75, zg, zg + h, sides=12, cap=True, tile=6.0)
+                n["chimney"] += 1
+                continue
             cyl(B, "det_concrete", c, r, r * 0.62, zg, zg + h * 0.82, sides=14, cap=False, tile=6.0)
             for k in range(4):                                  # red / white aviation bands on the top fifth
                 z0, z1 = zg + h * (0.82 + 0.045 * k), zg + h * (0.82 + 0.045 * (k + 1))
@@ -552,9 +608,22 @@ def skyline(B, area_elements, known_ids, to_local):
             cyl(B, "det_wall_white", c, 4.6, 4.6, zg + h - 3.4, zg + h - 2.4, sides=14, cap=False)
             cyl(B, "det_clad_blue", c, 4.6, 0.6, zg + h - 2.4, zg + h, sides=14, cap=True)
             n["water_tower"] += 1
-        elif mm in ("mast", "tower") and t.get("tower:type") != "bell_tower":
+        elif mm in ("mast", "tower") and (t.get("tower:type") in ("observation", "watchtower", "defensive", "overflow", "lighting",
+                                                                   "bell_tower", "campanile", "radar", "communication")
+                                          or t.get("communication:mobile_phone")
+                                          or (mm == "mast" and e["type"] == "node")) \
+                and not (e["type"] == "way" and t.get("tower:type") in ("communication", "radar")):
+            # (the radio masts are towers.py's; the others are no 42 m lattice masts: lookouts, range towers, floodlights)
+            if t.get("tower:type") == "lighting":
+                zg = B.ground(*c) - 0.4
+                cyl(B, "det_concrete", c, 0.2, 0.12, zg, zg + _num(t.get("height"), 16.0), sides=6, cap=True)
+                n["mast"] += 1
+            elif t.get("tower:type") in ("observation", "watchtower"):
+                lookout(B, c, _num(t.get("height"), 14.0 if t.get("tower:type") == "observation" else 6.0))
+                n["lookout"] += 1
+        elif mm in ("mast", "tower"):
             zg = B.ground(*c) - 0.4
-            h = _num(t.get("height"), 42.0)
+            h = _num(t.get("height"), 25.0)
             for k in range(6):                                  # red / white lattice mast
                 z0, z1 = zg + h * k / 6, zg + h * (k + 1) / 6
                 cyl(B, "det_clad_red" if k % 2 == 0 else "det_wall_white", c, 0.75 - 0.08 * k, 0.75 - 0.08 * (k + 1), z0, z1,
