@@ -293,3 +293,18 @@ Still in v101, only a rebuild of the region mends them:
 
 Not known until somebody has driven v101: FPS and CPU, RAM, 3D grass on the joined ground, the lamps' brightness at night (their settings stood in ext_config.ini five times before, now once).
 Rules learned: try every check on a WHOLE region's size before it goes into a chain; every check and merge step through `bridges/v101/wait_game.sh` (`chk`) and `guarded.py`.
+
+## v102 = Veszprem only (started 2026-12-22 13:00; the user: "CSAK a veszpremi resz legyen lebuildeve")
+Code (old copies `bridges/bak102/*.v101`), switched on by veszprem_cfg `main_roads=True, sign_plan=True`, so the other regions build as before: `mainroads.py` (one height line per main road, dips of the 25 m LiDAR grid
+under banks and bridge approaches bridged; equal cross-sections, 1:20 tapers, extra lanes beside dual carriageways), `signplan.py` (all signs asked for, one filter puts them up), `dual.py` + `cache_shared/dual_ring.json`
+(`bridges/v102/mkring.py`: the ring east of (31019, -2880) and the Papai ut junction as 2+2 with a median rail), zebras at lights only where the map has them, houses clipped at the network's own outline, rails open at side roads.
+OSM: today's copy `cache_v102/ring_now.json` is the same as ours for all main roads: road 8 from the 77 junction to (31019, -2880) IS one 2-lane road (Street View May 2026 too).
+Tools: `bridges/v102/hoff.py` (heights offline), `prof.py` (height profile of a road in a kn5), `groundskin.py` (collision ground, --stat only counts), `chain.sh check|a|b` (a stops for a look at the lanes). Test boxes: `vb1.sh`.
+
+**2026-12-22 16:25: the list for v103 is `bridges/v103/LISTA.md`** (user feedback after 95 min of v101, with measured places). Only collected, nothing started. Whatever turns up for v102 but is not in its running build goes into its part D.
+
+**2026-12-22 16:40: BALATON MAP ordered by the user as a separate, standalone map** (Nyirad - Tapolca - Badacsony in the west, Almadi in the east, every section between, same method; to be joined later). Plan: `bridges/balaton/TERV.md`. Data and config: section-builder; build only after v102.
+
+**2026-12-22: Balaton map in preparation** (second map builder): state in `bridges/balaton/ALLAS.md`, hooks wanted in build_track.py / trackcfg.py after v102 in `bridges/balaton/HOROG.md`. New files only (`bal_*.py`, `cache_bal*`), nothing built.
+
+**2026-12-22 19:43: v102 INSTALLED** (coordinator, the user: "Igen, telepítsd") from out_merged/ajka_bakony_v102_draw, 550 files (new: far_groundskin.kn5). Backup of v101: out_merged/installed_backup_v101_20261222 (549 files). The game files are hard links of the _draw folder: do not write through them. Known: road 8 bridge over 8229 too low (33441, 137), 8229 stubs end in grass, collision ground not tried in the game yet. Not on GitHub.

@@ -490,6 +490,19 @@ def pins(S, mask, z, rail=None, near_loop=None, hw=4.0, log=print, loop=None):
                     zz = float(np.interp(sc, Lk, d["z_fixed"]))
                     log("bridge %s (dual) over the loop road: %.2f m over it (a deck needs %.2f; cache_shared/dual_clear.json)" % (
                         d["ids"], zz - zu, CLEAR_ROAD + THICK))
+            Pk = np.asarray(d["P"], float)             # (v102: ... or any other road: Veszprem's ring over 8229 had 3 m)
+            Lk = _arc(Pk)
+            for n, w in enumerate(ways):
+                if (wbb[n][0] > Pk.max(0)).any() or (wbb[n][1] < Pk.min(0)).any() or w["cls"] == "cycleway":
+                    continue
+                for i, t, j, u in _segx(Pk, np.asarray(w["P"], float), -1e-6):
+                    sc = Lk[i] + t * (Lk[i + 1] - Lk[i])
+                    if min(sc, Lk[-1] - sc) < 1.0:             # the road itself going on at the end of the bridge
+                        continue
+                    zz = float(np.interp(sc, Lk, d["z_fixed"]))
+                    zu = zb[off[n] + j] * (1 - u) + zb[off[n] + j + 1] * u
+                    log("bridge %s (dual) over %s way %s: %.2f m over it%s" % (d["ids"], w["cls"], w["id"], zz - zu,
+                        "" if zz - zu > CLEAR_ROAD + THICK - 0.3 else " - TOO LOW, a deck needs %.2f (cache_shared/dual_clear.json)" % (CLEAR_ROAD + THICK)))
             continue
         seq = _line(pcs, E, ixd[k], REACH)
         P, ref, s = samples(seq)

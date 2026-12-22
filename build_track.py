@@ -2039,6 +2039,22 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                             w_["rural_notrees"] = True
                             n_cr_ += 1
                     log("open streets: %d main-road pieces through open country made country roads" % n_cr_)
+                if TC.T.get("main_roads"):
+                    # v102: the ring road and every other main road signed 70 and more: no kerbs, footpaths, village lamps along them (ragged strips of
+                    # pavement lay beside the 2 x 2 lanes and round the 8 / 77 junction); the slip roads go with the road they leave
+                    n_mr_, fast_ = 0, []
+                    for w_ in S_["ways"]:
+                        if w_.get("dual") or w_.get("aux") or (w_["cls"] in ("trunk", "primary", "secondary") and (w_.get("vmax") or 0) >= 70):
+                            w_["town"], w_["rural"], w_["rural_notrees"] = False, True, True
+                            fast_.append(np.asarray(w_["P"], float)[[0, -1]])
+                            n_mr_ += 1
+                    if fast_:
+                        fast_ = np.vstack(fast_)
+                        for w_ in S_["ways"]:
+                            if w_["cls"].endswith("_link") and min(np.hypot(*(fast_ - w_["P"][e_]).T).min() for e_ in (0, -1)) < 12.0:
+                                w_["town"], w_["rural"], w_["rural_notrees"] = False, True, True
+                                n_mr_ += 1
+                    log("open streets: %d pieces of fast main road and their slip roads without kerbs and footpaths" % n_mr_)
                 rural_ = set(TC.T.get("rural_ways") or ())
                 for w_ in S_["ways"]:                     # country roads inside the town's boundary (the driver):
                     if w_["id"] in rural_:                # no lamps, no footpaths, no kerbs - trees along them
@@ -2550,9 +2566,22 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 import bridges_auto as _BA
                 import dual as _DU
                 tp0_, tp1_ = _DU.pins(S_st, tp0_, tp1_, log=log)      # (dual carriageways: both sides at one height)
+                import mainroads as _MR
+                mr_m_ = None
+                if _MR.on():                                          # v102: whole main roads on one engineered line
+                    mr_m_, mr_z_ = _MR.heights(S_st, tp0_ | pins_[0], np.where(tp0_, tp1_, pins_[1]), zfun_st,
+                                               lambda P_: nearest_many(kd, np.asarray(P_, float)), hw, planes=planes_, rail=det_prep.get("railway"), log=log)
+                    a_ = 0
+                    for w_ in S_st["ways"]:                           # (the bridges' ramps start from it, and may leave it)
+                        b_ = a_ + len(w_["P"])
+                        w_["z"] = np.where(mr_m_[a_:b_], mr_z_[a_:b_], np.asarray(w_["z"], float))
+                        a_ = b_
                 tp0_, tp1_ = _BA.pins(S_st, tp0_ | pins_[0], np.where(tp0_, tp1_, pins_[1]), rail=det_prep.get("railway"),
                                       near_loop=lambda P_: nearest_many(kd, np.asarray(P_, float)), hw=hw, log=log,
                                       loop=(np.c_[x, y], np.asarray(zr, float)))
+                if mr_m_ is not None:
+                    tp1_ = np.where(tp0_, tp1_, mr_z_)
+                    tp0_ = tp0_ | mr_m_
             except Exception as e:  # noqa
                 import traceback
                 log("bridges failed:", e)
@@ -3979,9 +4008,16 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                     Uk[:, 1] *= 4.0 / 2.71
                     # kerb face: road edge (road height) up to the sidewalk's inner edge
                     KV, KF, KU = [], [], []
+                    mouth_ = [np.zeros(N, bool), np.zeros(N, bool)]
+                    if S_st and S_st.get("net") is not None:           # v102: not across the mouth of a side road (3-9 cm of kerb lay there)
+                        import roadnet as _NETk
+                        for si_, side in enumerate((1.0, -1.0)):
+                            mouth_[si_] = np.asarray(_NETk.field_at(S_st, np.c_[x + side * nx * (hwv + 0.6), y + side * ny * (hwv + 0.6)])) < 0.0
                     for si_, side in enumerate((1.0, -1.0)):
                         for i in range(N - 1):
                             if not (tw_[i] and tw_[i + 1]) or in_rb[i] or in_rb[i + 1]:
+                                continue
+                            if mouth_[si_][i] or mouth_[si_][i + 1]:
                                 continue
                             o = len(KV)
                             for j in (i, i + 1):

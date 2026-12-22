@@ -693,6 +693,32 @@ def dress(B, S):
 def _rail(B, S, P, out, z=None):
     """W-beam along P, the road on the side opposite to `out`; collidable"""
     g = B.g
+    import mainroads as MR_
+    if MR_.on() and S is not None and S.get("net") is not None and len(P) > 1:
+        # v102: open where another street's asphalt joins (its end stood 1-8 m into the lane of a side or slip road)
+        import roadnet as NET_
+        P, out = np.asarray(P, float), np.asarray(out, float)
+        bad = np.asarray(NET_.field_at(S, P)) < 0.12
+        if bad.any():
+            bad |= np.r_[bad[1:], False] | np.r_[False, bad[:-1]]
+            n_, k_ = 0.0, 0
+            while k_ < len(P):
+                if bad[k_]:
+                    k_ += 1
+                    continue
+                j_ = k_
+                while j_ + 1 < len(P) and not bad[j_ + 1]:
+                    j_ += 1
+                if j_ - k_ >= 3:
+                    n_ += _rail_run(B, P[k_:j_ + 1], out[k_:j_ + 1], None if z is None else np.asarray(z)[k_:j_ + 1])
+                k_ = j_ + 1
+            B.notes["rails_opened_at_side_roads"] = B.notes.get("rails_opened_at_side_roads", 0) + 1
+            return n_
+    return _rail_run(B, P, out, z)
+
+
+def _rail_run(B, P, out, z=None):
+    g = B.g
     if z is None:                                          # (z: the road's own heights)
         z = np.array([max(B.ground(*p), B.ground(*(p - o * 0.4))) for p, o in zip(P, out)])
     ker = np.array([.25, .5, .25])

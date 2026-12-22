@@ -14,6 +14,7 @@ ENTRY = dict(
     profile_lambda=100.0, profile_pre_sigma=20.0, street_lambda=400.0, profile_ignore_km=[(7.188, 7.278), (10.850, 11.000), (14.086, 14.204), (14.756, 14.854), (17.436, 17.552), (29.170, 29.270), (59.082, 59.172)],       # bridges + 40 m, km of route.json: check on the build's own km (papa_ignore_km.py)
     open_streets=True, terrain_radius=400.0, open_areas=["veszprem_corridor.json"], kerb_towns=dict(files=[], circles=[(17.9080, 47.0950, 3500.0)]),
     country_corridors=dict(files=["veszprem_corridor.json"], towns=[], circles=[(17.9080, 47.0950, 3500.0)]), wood_corridors=dict(files=["veszprem_corridor.json"], band=200.0, rural_streets=True),
+    main_roads=True, sign_plan=True,          # v102: mainroads.py, signplan.py
     mly_altitude=True, snap_roundabouts=True, water=True, town_extras=True, footprint_out=True,
     # v101: hills round Veszprem out to 16 km (Ajka's 26 km backdrop ends 4-8 km west of the city; beyond the corridors there was sky,
     # the driver's picture 2026-12-18). Left out: Ajka's disk (v100_backdrop.py) and the other regions' ground. 16 km: not over Balaton

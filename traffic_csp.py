@@ -45,7 +45,7 @@ def _chains(S):
         if w1.get("oneway") and e1 == e2:
             continue                                   # two one-ways nose to nose: not one street
         nxt.setdefault((n1, e1), (n2, e2))
-    used = set()
+    used = {n for n, w in enumerate(ways) if w.get("aux")}      # (v102: a turning lane beside a dual carriageway is no road of its own)
     out = []
 
     def walk(n, rev):

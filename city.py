@@ -218,7 +218,16 @@ def _off_net(B, p):
     return np.array([q[0], q[1]] + [float(v) for v in list(p)[2:]])
 
 
-def sign(B, p, face, faces, h_top=2.4, size=0.65, post=True):
+def sign(B, p, face, faces, h_top=2.4, size=0.65, post=True, src="rule", **info):
+    """v102: with a sign plan (signplan.py) signs are asked for first and put up together at the end"""
+    import signplan as SP_
+    if SP_.on() and not any(f in ("det_busstop",) for f in faces) and src != "now":
+        SP_.ask(B, p, face, faces, h_top, size, post, src, info)
+        return
+    _sign_draw(B, p, face, faces, h_top, size, post)
+
+
+def _sign_draw(B, p, face, faces, h_top=2.4, size=0.65, post=True):
     """post at p with sign boards stacked from h_top down; face = unit 2-D vector the boards look along (towards
     the driver who should read them); faces = [material, ...]"""
     if hasattr(B, "off_asphalt"):
@@ -298,8 +307,9 @@ def zebras(B, X, nodes):
                 _bar(B, c, t, -2.0, 2.0, u, u + 0.5, z)
                 u += 1.0
             if S["ways"][zb["n"]]["prio"] >= 3:
-                sign(B, c - nrm * (half + 0.8) - t * 2.6, -t, ["det_sign_crossing"])
-                sign(B, c + nrm * (half + 0.8) + t * 2.6, t, ["det_sign_crossing"])
+                sign(B, c - nrm * (half + 0.8) - t * 2.6, -t, ["det_sign_crossing"], zebra=zb["src"], way=S["ways"][zb["n"]])
+                if not S["ways"][zb["n"]].get("oneway"):
+                    sign(B, c + nrm * (half + 0.8) + t * 2.6, t, ["det_sign_crossing"], zebra=zb["src"], way=S["ways"][zb["n"]])
             n += 1
         B.notes["street_zebras"] = n
         return
@@ -377,7 +387,7 @@ def _same_rank(B, X, n, end, main, stop_xy):
         u += 1.0
     q = pm + right * (half + 1.6) - t_in * 0.5
     if w["prio"] >= 5 and B.road_dist(float(q[0]), float(q[1])) > B.hw + 0.3 and NET.field_at(S, q[None])[0] > 0.4:
-        sign(B, q, -t_in, ["det_sg_yield"])               # (little streets: the line alone)
+        sign(B, q, -t_in, ["det_sg_yield"], way=w, main=S["ways"][main])               # (little streets: the line alone)
 
 
 def junction_lines(B, X, stop_nodes):
@@ -392,7 +402,7 @@ def junction_lines(B, X, stop_nodes):
         sig_nd = list({a_["node"] for a_ in JN.signal_approaches(S)})
     stop_xy = np.array(stop_nodes) if len(stop_nodes) else np.zeros((0, 2))
     for n, w in enumerate(S["ways"]):
-        if w.get("ring") or len(w["P"]) < 4:
+        if w.get("ring") or len(w["P"]) < 4 or w.get("aux"):
             continue
         g0 = int(X.off[n])
         for end in (0, len(w["P"]) - 1):
@@ -448,7 +458,7 @@ def junction_lines(B, X, stop_nodes):
                     u += 1.0
             q = pm + right * (half + 0.8) - t_in * 0.5
             if B.road_dist(float(q[0]), float(q[1])) > B.hw + 0.3:
-                sign(B, q, -t_in, ["det_sg_stop" if is_stop else "det_sg_yield"])
+                sign(B, q, -t_in, ["det_sg_stop" if is_stop else "det_sg_yield"], way=w, main="loop" if kind == "loop" else X.way(other))
             n_stop += bool(is_stop)
             n_gw += not is_stop
     B.notes["give_way_lines"] = n_gw
@@ -529,7 +539,7 @@ def signals(B, X, nodes):
         half = w["w"] / 2
         z = X.zf(int(X.off[n]) + m)
         _bar(B, pm, t_in, -0.25, 0.25, -(half - 0.2), 0.0, z)            # stop line, incoming lane
-        u = -half + 0.45                                                    # zebra, whole width
+        u = -half + 0.45 if ap.get("zebra", True) else half                 # zebra, whole width (v102: only where the map has one)
         while u + 0.5 <= half - 0.35:
             _bar(B, pm, t_in, 1.0, 5.0, u, u + 0.5, z)
             u += 1.0
@@ -564,7 +574,7 @@ def signals(B, X, nodes):
                 B.g.box("det_metal", (q[0], q[1], zg - 0.3), (0.13, 0.13, 3.75), uv_full=True)
                 _signal_head(B, q, zg + 2.35, -t_in, plate=True, lit=lit)
                 n_post += 1
-        for sd in (1.0, -1.0):                                              # pedestrian signals at the zebra ends
+        for sd in (1.0, -1.0) if ap.get("zebra", True) else ():             # pedestrian signals at the zebra ends
             q = _post_at(B, pm + t_in * 3.0 + right * sd * (half + 0.7))
             if q is None or not free(q, 1.2):
                 continue

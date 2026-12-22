@@ -399,6 +399,28 @@ def _lanes(t):
         return 0
 
 
+def _int(v):
+    try:
+        return max(0, int(float(str(v).split(";")[0])))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _split_at(w):
+    """v102: where the line between the two directions lies on a two-way carriageway, -1 (right edge) .. +1 (left edge)"""
+    n_ = int(w.get("lanes") or 0)
+    f_, b_ = int(w.get("lanes_f") or 0), int(w.get("lanes_b") or 0)
+    if n_ < 3:
+        return 0.0
+    if f_ and not b_:
+        b_ = n_ - f_
+    if b_ and not f_:
+        f_ = n_ - b_
+    if not f_ or not b_ or f_ + b_ != n_:
+        return 0.0 if n_ % 2 == 0 else 1.0 / 3.0
+    return -1.0 + 2.0 * f_ / n_
+
+
 def _width(t, cls):
     w = CLASS[cls][0]
     try:
@@ -630,7 +652,7 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
                          t.get("tracktype") in ("grade2", "grade3", "grade4", "grade5")) or e["id"] in gravel_ids_
                     ways.append(dict(P=Q, w=w, prio=prio, id=int(e["id"]), cls=cls, ring=ring, gravel=bool(gravel_),
                                      forest=bool(e["id"] in forest and e["id"] not in touge_ids),
-                                     lanes=_lanes(t) if cls in MARKED else 0,
+                                     lanes=_lanes(t) if cls in MARKED else 0, lanes_f=_int(t.get("lanes:forward")), lanes_b=_int(t.get("lanes:backward")), vmax=_int(t.get("maxspeed")),
                                      oneway=t.get("oneway") == "yes" or ring, name=t.get("name", ""),
                                      service=t.get("service", "") if cls == "service" else "",
                                      bridge=t.get("bridge") not in (None, "no"),
@@ -651,7 +673,11 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
     _paths_round_rings(ways, elements, to_local, log)
     _smooth_lines(ways)
     import dual as DU_
+    import mainroads as MR_
+    MR_.sections(ways, log=log)                        # v102: one cross-section along a main road
+    lanes0_ = {w["id"]: int(w.get("lanes") or 0) for w in ways}
     DU_.apply(ways, log=log)                           # dual carriageways: both sides on one smooth axis
+    ways += MR_.extra_lanes(ways, lanes0_, log=log)
     ways, da_ = BA_.split(ways, log=log)               # bridges over roads / rails: decks of their own
     deck_ways += da_
     log("bridges: %d decks from OSM (%s)" % (len(da_), ", ".join("%s over %s" % ("+".join(map(str, d_["ids"])), "/".join(d_["over"])) for d_ in da_)))
@@ -2065,11 +2091,26 @@ def paint(B, S, near_loop, dash=3.0, gap=6.0):
             if h_ is not None:
                 t_ = np.clip((s if e_ == 0 else s[-1] - s) / NETp.TAPER, 0.0, 1.0)
                 hv = np.minimum(hv, h_ + (half - h_) * t_ * t_ * (3 - 2 * t_))
+        import mainroads as MR_
+        mr_ = MR_.on() and NETp is not None
+        mid_ = np.zeros(len(s))                              # v102: the line between the directions slides over along a taper
+        if mr_:
+            hv = MR_.half_along(S, n, s)
+            for n1_, e1_, n2_, e2_ in S.get("cont", ()):
+                if n1_ == n and (n, e1_) in S.get("flare", {}):
+                    to_ = _split_at(S["ways"][n2_]) * (1.0 if e1_ != e2_ else -1.0)
+                    fl_ = S["flare"][(n, e1_)]
+                    if to_ and abs(S["ways"][n2_]["w"] / 2 - fl_[0]) < 0.01:
+                        t_ = np.clip((s if e1_ == 0 else s[-1] - s) / fl_[1], 0.0, 1.0)
+                        mid_ = np.where(t_ < 1.0, to_ * (1 - t_ * t_ * (3 - 2 * t_)), mid_)
         lines = [] if wide and not lane and not tg_ and w["cls"] not in MARKED else [(-(half - 0.3), 0.15 if ring else 0.12, False), (half - 0.3, 0.15 if ring else 0.12, False)]
         nl_ = int(w.get("lanes") or 0)
         nop = None
         if not ring and not w.get("oneway"):
-            if nl_ == 3:                                   # 2+1: the line between the single lane and the pair
+            if mr_ and nl_ >= 3:                           # v102: a solid line between the directions, broken ones between lanes
+                sp0_ = _split_at(w)
+                lines += [(sp0_, 0.12, False, True)] + [(-1.0 + 2.0 * k_ / nl_, 0.12, True, True) for k_ in range(1, nl_) if abs(-1.0 + 2.0 * k_ / nl_ - sp0_) > 0.05]
+            elif nl_ == 3:                                   # 2+1: the line between the single lane and the pair
                 lines += [(-1.0 / 3.0, 0.12, True, True), (1.0 / 3.0, 0.12, True, True)]
             elif nl_ >= 4:                                 # four lanes: solid centre line, broken lane lines
                 lines += [(0.0, 0.12, False), (-0.5, 0.12, True, True), (0.5, 0.12, True, True)]
@@ -2093,6 +2134,8 @@ def paint(B, S, near_loop, dash=3.0, gap=6.0):
                 Q = C + nrm * (off * (hv - 0.3))[:, None]
             else:
                 Q = C + nrm * (off if off == 0.0 else np.sign(off) * (hv - 0.3)[:, None])
+                if off == 0.0 and mid_.any():
+                    Q = C + nrm * (mid_ * (hv - 0.3))[:, None]
             if NETp is not None:
                 # on the one-piece surface: past lower streets - and side roads of its own class - a main road's lines run on,
                 # its edge line as short dashes across their mouths; they end where a road over or across it runs, and the

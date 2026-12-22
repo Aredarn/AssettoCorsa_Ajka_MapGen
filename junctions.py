@@ -292,7 +292,15 @@ def crossings(S, near_loop, hw_loop):
     ST.tables(S)
     extra = extra_zebras(S, near_loop, hw_loop)
     off = np.cumsum([0] + [len(w["P"]) for w in S["ways"]])
-    out += [a["z"] for a in signal_approaches(S)]
+    import mainroads as MR_
+    apps_ = signal_approaches(S)
+    if MR_.on():                                               # v102: at the lights a zebra only on the arms where the map has a crossing (seven of
+        cn_ = [(p[0], p[1]) for p in S.get("cross_nodes") or ()]       # them lay round the 8 / 77 junction in the fields)
+        for a in apps_:
+            a["zebra"] = any(math.hypot(a["z"]["c"][0] - x_, a["z"]["c"][1] - y_) < a["half"] + 9.0 if "half" in a else
+                             math.hypot(a["z"]["c"][0] - x_, a["z"]["c"][1] - y_) < a["z"]["half"] + 9.0 for x_, y_ in cn_)
+        extra = []
+    out += [a["z"] for a in apps_ if a.get("zebra", True)]
     keep = []
     nodes = S.get("cross_nodes")
     if nodes is None:

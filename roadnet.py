@@ -34,6 +34,8 @@ import time
 
 import numpy as np
 
+import trackcfg as TC
+
 GRID = 0.4             # m between field samples
 NC = 160               # field cells per tile side
 TILE = GRID * NC       # 64 m
@@ -128,6 +130,8 @@ def _members(S, L, log=print):
             narrow[(a, ea)] = max(narrow.get((a, ea), 0.0), ways[b]["w"] / 2)
     narrow = {k_: v_ for k_, v_ in narrow.items() if v_ < ways[k_[0]]["w"] / 2 - 0.025}
     S["narrow"] = narrow
+    import mainroads as MR_
+    MR_.flares(S, narrow, log=log)                     # v102: a long taper where the lanes change, on the narrower side
     chain_of = np.full(len(ways), -1)
     tees, after = _tees(S, L, groups, rb_rings)
     import bridges_auto as BA_
@@ -142,6 +146,8 @@ def _members(S, L, log=print):
                 if (n, e) in narrow:
                     t = np.clip((sv if e == 0 else sv[-1] - sv) / TAPER, 0.0, 1.0)
                     hv = np.minimum(hv, narrow[(n, e)] + (ways[n]["w"] / 2 - narrow[(n, e)]) * t * t * (3 - 2 * t))
+            if S.get("flare"):
+                hv = MR_.half_along(S, n, sv)
             A.append(P[:-1]); Bv.append(P[1:]); ha.append(hv[:-1]); hb.append(hv[1:])
             way.append(np.full(len(P) - 1, n))
         top = max(ns, key=lambda n: ways[n]["prio"])
@@ -1722,6 +1728,25 @@ def _footpaths(B, S, net):
         _footpath_band(B, S, net, key, main, mat, tile)
 
 
+def _patch_area(F, V):
+    """per triangle: the area of the connected patch it belongs to"""
+    F = np.asarray(F, np.int64)
+    lab = np.arange(len(V))
+    while True:
+        r = lab[F]
+        m = r.min(1)
+        l2 = lab.copy()
+        np.minimum.at(l2, r.ravel(), np.repeat(m, 3))         # (hook the roots, then jump to them: a few rounds, however long a patch is)
+        while (l2[l2] != l2).any():
+            l2 = l2[l2]
+        if (l2 == lab).all():
+            break
+        lab = l2
+    a, b = V[F[:, 1], :2] - V[F[:, 0], :2], V[F[:, 2], :2] - V[F[:, 0], :2]
+    ar = np.bincount(lab[F[:, 0]], np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) / 2, len(V))
+    return ar[lab[F[:, 0]]]
+
+
 def _footpath_band(B, S, net, key, main, mat, tile):
     import roundabouts as RB
     if key not in net:
@@ -1763,6 +1788,10 @@ def _footpath_band(B, S, net, key, main, mat, tile):
     for _ in range(3):
         cnt_ = np.bincount(inv_[:, ok].ravel(), minlength=int(inv_.max()) + 1)
         ok &= (cnt_[inv_] >= 2).any(0)
+    if TC.T.get("main_roads") and ok.any():                  # v102: no scraps of pavement on the islands and corners of a junction
+        small = _patch_area(Fw[ok], Vw) < 16.0
+        B.notes["pavement_scraps_left_out"] = B.notes.get("pavement_scraps_left_out", 0) + int(small.sum())
+        ok[np.nonzero(ok)[0][small]] = False
     Fw = Fw[ok]
     if not len(Fw):
         return

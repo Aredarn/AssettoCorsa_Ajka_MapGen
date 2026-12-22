@@ -18,6 +18,8 @@ import math
 import re
 import numpy as np
 
+import trackcfg as TC
+
 import detail_textures as DT
 
 TILE = dict(DT.SIZES)            # metres per texture repeat for the scanned materials
@@ -368,9 +370,19 @@ class DetailBuilder:
         return 1.0 if (px - self.cx[i]) * self.nx[i] + (py - self.cy[i]) * self.ny[i] >= 0 else -1.0
 
     # ------------------------------------------------------------ houses
+    def kerb_net(self):
+        """v102: ask the one-piece road network's outline (its rounded corners are wider than the streets' own widths) for house fronts"""
+        import mainroads as MRk_
+        return MRk_.on() and self.S is not None and self.S.get("net") is not None
+
     def _margin(self, Q, mg):
         """smallest (distance to the road - (hw + mg)) over the outline Q, sampled every 1 m, and its point"""
         best, bp = 1e9, None
+        if self.kerb_net():
+            import roadnet as NETm_
+            A_ = np.vstack([Q[k_] + (Q[(k_ + 1) % len(Q)] - Q[k_]) * np.linspace(0, 1, max(2, int(np.hypot(*(Q[(k_ + 1) % len(Q)] - Q[k_])))))[:, None] for k_ in range(len(Q))])
+            f_ = np.asarray(NETm_.field_at(self.S, A_)) - mg
+            best, bp = float(f_.min()), A_[int(f_.argmin())]
         n = len(Q)
         for k_ in range(n):
             a_, b_ = Q[k_], Q[(k_ + 1) % n]
@@ -451,6 +463,11 @@ class DetailBuilder:
             if (hi[0] - lo[0]) * (hi[1] - lo[1]) < min_area or (hi - lo).min() < 3.0:
                 return None
             bad = []
+            if self.kerb_net():
+                import roadnet as NETt_
+                G_ = np.array([(u, v) for u in np.linspace(lo[0], hi[0], 13) for v in np.linspace(lo[1], hi[1], 9)])
+                f_ = np.asarray(NETt_.field_at(self.S, np.c_[rc[0] + G_[:, 0] * ct - G_[:, 1] * st, rc[1] + G_[:, 0] * st + G_[:, 1] * ct]))
+                bad = [tuple(q) for q in G_[f_ < 0.25]]
             for u in np.linspace(lo[0], hi[0], 11):
                 for v in np.linspace(lo[1], hi[1], 7):
                     if self.road_dist(float(rc[0] + u * ct - v * st), float(rc[1] + u * st + v * ct)) < self.hw + 0.2:
@@ -595,6 +612,10 @@ class DetailBuilder:
             if is_church:
                 mg_ = -0.6                                # v98: a church stays where it stands, the street goes round it
             hit = dmin < self.hw + mg_
+            if not hit and self.kerb_net():
+                import roadnet as NETh_
+                A_ = np.vstack([P[k_] + (P[(k_ + 1) % len(P)] - P[k_]) * np.linspace(0, 1, max(2, int(np.hypot(*(P[(k_ + 1) % len(P)] - P[k_])) / 0.7)))[:, None] for k_ in range(len(P))])
+                hit = float(np.asarray(NETh_.field_at(self.S, A_)).min()) < mg_
             for k_ in range(len(P)):
                 if hit:
                     break
@@ -642,7 +663,12 @@ class DetailBuilder:
                     rc_, ra_, rb_, rt_ = min_rect(q_)
                     ct_, st2_ = math.cos(rt_), math.sin(rt_)
                     # (its roof is the piece's bounding rectangle: not where that reaches over the street)
-                    if min(self.road_dist(float(rc_[0] + u_ * ra_ * ct_ - v_ * rb_ * st2_), float(rc_[1] + u_ * ra_ * st2_ + v_ * rb_ * ct_))
+                    over_ = False
+                    if self.kerb_net():
+                        import roadnet as NETr_
+                        over_ = float(np.asarray(NETr_.field_at(self.S, np.array([(rc_[0] + u_ * ra_ * ct_ - v_ * rb_ * st2_, rc_[1] + u_ * ra_ * st2_ + v_ * rb_ * ct_)
+                                                                                  for u_ in np.linspace(-1, 1, 13) for v_ in np.linspace(-1, 1, 9)]))).min()) < 0.25
+                    if over_ or min(self.road_dist(float(rc_[0] + u_ * ra_ * ct_ - v_ * rb_ * st2_), float(rc_[1] + u_ * ra_ * st2_ + v_ * rb_ * ct_))
                            for u_ in np.linspace(-1, 1, 13) for v_ in np.linspace(-1, 1, 9)) < self.hw + 0.2:
                         tr_ = self._trim_rect(rc_, ra_, rb_, rt_, 0.45 * area) if fc_ else None
                         if tr_ is None:
@@ -1246,6 +1272,13 @@ class DetailBuilder:
             for face, lat in ((-1.0, -(self.hw + 1.5)), (1.0, self.hw + 1.5)):
                 k = (i + int(25.0 / self.c["step"]) * (1 if face < 0 else -1)) % self.N
                 if not self.stretch[k] or self.mly_near("priority", k, 80.0):
+                    continue
+                import signplan as SP_
+                if SP_.on():
+                    import city as CTp_
+                    la_ = math.copysign(self.sign_offset, lat)
+                    CTp_.sign(self, np.array([self.cx[k] + self.nx[k] * la_, self.cy[k] + self.ny[k] * la_]), (self.tx[k] * face, self.ty[k] * face), ["det_priority"], h_top=2.5, size=0.6)
+                    n += 1
                     continue
                 self.board("det_priority", "det_signback", k, math.copysign(self.sign_offset, lat), face, 0.6, 0.6, 1.9, posts=1)
                 n += 1
@@ -2003,6 +2036,13 @@ class DetailBuilder:
                         continue
                     lat = lt_[int(np.argmax(fd_ > 0.3))]
                 face = -1.0 if side < 0 else 1.0
+                import signplan as SP_
+                if SP_.on():                                       # v102: asked for; signplan.flush decides
+                    import city as CTp_
+                    CTp_.sign(self, np.array([self.cx[k] + self.nx[k] * lat, self.cy[k] + self.ny[k] * lat]), (self.tx[k] * face, self.ty[k] * face),
+                              ["det_sg_" + key], h_top=zb_ + h_, size=w_, src="photo")
+                    sign_keys.add(key)
+                    continue
                 back = "det_signback"
                 if key.startswith("chev"):
                     back = "det_sg_chev_" + ("r" if key.endswith("l") else "l")
@@ -2059,7 +2099,7 @@ class DetailBuilder:
                 qx, qy = self.off_asphalt(px, py, 1.0)
                 face = (tx * sd, ty * sd)                     # towards the drivers coming on that side
                 import city as CT_
-                CT_.sign(self, np.array([qx, qy]), face, ["det_sg_" + key], h_top=zb_ + h_, size=w_)
+                CT_.sign(self, np.array([qx, qy]), face, ["det_sg_" + key], h_top=zb_ + h_, size=w_, src="photo")
                 keys.add(key)
                 n["sign"] += 1
         self.mly_sign_keys = sorted(keys)
@@ -2106,6 +2146,36 @@ class DetailBuilder:
                                 uv=((0, 0), (2.5, 0), (2.5, 0.12), (0, 0.12)), double=True)
             n += 1
         self.notes["fences"] = n
+
+    def noise_walls(self, lines):
+        """v102: a mapped noise barrier (the ring road in Veszprem, 950 m): steel posts every 4 m, concrete panels 3 m high between them; open where a
+        street runs through (it was a wooden paddock fence)"""
+        m = 0.0
+        sx = getattr(self, "sidx", None)
+        for P in lines:
+            P = np.asarray(P, float)
+            L = np.r_[0, np.cumsum(np.hypot(*np.diff(P, axis=0).T))]
+            if L[-1] < 8.0:
+                continue
+            ts = np.linspace(0.0, L[-1], max(3, int(round(L[-1] / 4.0)) + 1))
+            Q = np.c_[np.interp(ts, L, P[:, 0]), np.interp(ts, L, P[:, 1])]
+            z = np.array([self.ground(a, b) for a, b in Q])
+            ok = np.array([sx is None or sx.edge_dist(float(a), float(b)) > 1.5 for a, b in Q]) & (np.array([self.nearest(a, b)[1] for a, b in Q]) > self.hw + 1.5)
+            top = z + 3.0
+            for _ in range(2):                                     # the top edge runs smooth over the ground's small waves
+                top[1:-1] = 0.25 * top[:-2] + 0.5 * top[1:-1] + 0.25 * top[2:]
+            for k in range(len(Q)):
+                if ok[k]:
+                    self.g.box("det_metal", (Q[k, 0], Q[k, 1], z[k] - 0.4), (0.16, 0.16, top[k] - z[k] + 0.5), uv_full=True)
+            for k in range(len(Q) - 1):
+                if not (ok[k] and ok[k + 1]):
+                    continue
+                a, b = Q[k], Q[k + 1]
+                w, h = float(np.hypot(*(b - a))), 3.0
+                self.g.quad("det_concrete", (a[0], a[1], z[k] - 0.3), (b[0], b[1], z[k + 1] - 0.3), (b[0], b[1], top[k + 1]), (a[0], a[1], top[k]),
+                            uv=((0, 0), (w / 2.7, 0), (w / 2.7, h / 2.7), (0, h / 2.7)), group="phys", double=True)
+                m += w
+        self.notes["noise_wall_m"] = int(m)
 
     # ------------------------------------------------------------ side roads
     def side_roads(self, ways):
@@ -2408,6 +2478,27 @@ class DetailBuilder:
                         hang_[i_] |= in_
                     for q_ in np.nonzero(hang_)[0]:                 # (the rail in a narrow median has both lanes' cells round it)
                         bad[q_] = not self.in_median(float(cen[q_, 0]), float(cen[q_, 1]))
+                if self.kerb_net() and mat.startswith(("det_wood", "det_metal", "det_fence", "det_stone", "det_glass", "det_sg_", "det_signback", "det_rs", "det_delineator", "det_wall", "det_bld", "det_socle", "det_roof", "det_door")):
+                    # v102: thin things slipped between the 1 m cells (posts, graves, rail ends): the network's outline itself, at the road's own height
+                    import roadnet as NETq_
+                    T_ = V[F]
+                    q_ = np.nonzero(~bad)[0]
+                    fq_ = np.asarray(NETq_.field_at(self.S, cen[q_, :2]))
+                    q_ = q_[fq_ < (-0.9 if mat.startswith(("det_wall", "det_bld", "det_socle", "det_roof", "det_door")) else -0.3)]
+                    if len(q_):
+                        lot_ = np.zeros(len(q_), bool)
+                        for lt_ in self.S.get("lots") or ():
+                            in2_ = np.nonzero(((cen[q_, :2] > lt_["P"].min(0) - 1) & (cen[q_, :2] < lt_["P"].max(0) + 1)).all(1) & ~lot_)[0]
+                            if len(in2_):
+                                lot_[in2_[np.asarray(NETq_.poly_sdf(cen[q_[in2_], 0], cen[q_[in2_], 1], lt_["P"])) < 0.5]] = True
+                        q_ = q_[~lot_]
+                    if len(q_):
+                        zr_ = np.asarray(NETq_.surface(self.S, cen[q_, :2])) - float(self.c.get("base", 0.0))
+                        zl_ = T_[q_][:, :, 2].min(1)
+                        k2_ = (zl_ < zr_ + (3.0 if mat.startswith(("det_wall", "det_bld", "det_socle", "det_roof", "det_door")) else 3.8)) & (T_[q_][:, :, 2].max(1) > zr_ - 0.5)
+                        for e_ in q_[k2_]:
+                            if not mat.startswith("det_metal") or not self.in_median(float(cen[e_, 0]), float(cen[e_, 1])):
+                                bad[e_] = True
                 if bad.any():
                     if mat in ("det_concrete", "det_lawn"):   # (a roundabout island's kerb stands on the ring's edge: most of it was cut, and spikes out of its lawn)
                         for rb in rbs_:
@@ -2474,7 +2565,9 @@ def collect(elements, to_local):
                 out["residential"].append(L[:-1])
             if t.get("power") == "minor_line" or (t.get("power") == "line" and not _hv(t)):
                 out["power"].append(L)
-            if t.get("barrier") in ("fence", "wall", "hedge") and not closed:
+            if TC.T.get("main_roads") and t.get("wall") == "noise_barrier":
+                out.setdefault("noise_walls", []).append(L)
+            elif t.get("barrier") in ("fence", "wall", "hedge") and not closed:
                 out["fences"].append(L)
             if "highway" in t:
                 out["ways"].append(dict(line=L, tags=t))
@@ -2763,8 +2856,11 @@ def build(ctx, elements, mly_feats=None):
         B.mly_pole_lines()
     except Exception as e:  # noqa
         print("[track] mapillary pole lines skipped:", e)
+    import signplan as SPf_
+    SPf_.flush(B)
     B.crosses_memorials(data["items"])
     B.fences(data["fences"])
+    B.noise_walls(data.get("noise_walls") or ())
     B.garden_trees(data["buildings"], data["tree_rows"], data["tree_nodes"], [b["poly"] for b in data["buildings"]])
     if ctx.get("area_elements"):
         try:                                                          # v98: crosses, stands, wells, bales, log piles ...

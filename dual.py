@@ -17,6 +17,8 @@ import os
 
 import numpy as np
 
+import trackcfg as TC
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILE = os.path.join(HERE, "cache_shared", "dual.json")
 W = 10.0               # m, one carriageway (2 lanes, with the map's wider roads)
@@ -248,6 +250,12 @@ def corridors():
                 P = np.array(c["P"])
                 _C.append(dict(P=P, n=_normal(P), L=_arc(P), sep=np.array(c["sep"]), z=np.array(c["z"]),
                                ways={int(k): float(v) for k, v in c["ways"].items()}, meet=c["meet"]))
+        f2 = os.path.join(HERE, "cache_shared", "dual_ring.json")       # v102: Veszprem's ring (bridges/v102/mkring.py)
+        if os.path.exists(f2):
+            for c in json.load(open(f2)):
+                P = np.array(c["P"])
+                _C.append(dict(P=P, n=_normal(P), L=_arc(P), sep=np.array(c["sep"]), z=np.array(c["z"]), ring_road=True,
+                               ways={int(k): float(v) for k, v in c["ways"].items()}, meet=c["meet"]))
         # v101: a road under a dual carriageway's bridge needs it this much higher than the elevation model has it
         # (cache_shared/dual_clear.json: corridor, arc s, dz, half length r; a smooth hump, the same in every region)
         fc = os.path.join(os.path.dirname(FILE), "dual_clear.json")
@@ -301,7 +309,7 @@ def apply(ways, log=print):
     A, D = np.vstack([a for a, _ in old]), np.vstack([d for _, d in old])
     k = 0
     for w in ways:                                              # the slip roads: their ends go along
-        if w.get("dual") or len(w["P"]) < 2 or w["cls"] == "cycleway":
+        if w.get("dual") or w.get("aux") or len(w["P"]) < 2 or w["cls"] == "cycleway":
             continue
         P = np.asarray(w["P"], float).copy()
         if ((P.max(0) < A.min(0) - 5) | (P.min(0) > A.max(0) + 5)).any():
@@ -339,7 +347,7 @@ def pins(S, mask, z, log=print):
     a, n = 0, 0
     for w in S["ways"]:
         b = a + len(w["P"])
-        if w.get("dual"):
+        if w.get("dual") or w.get("aux"):
             h, ok = heights(w["P"])
             z[a:b] = np.where(ok, h, z[a:b])
             mask[a:b] |= ok
@@ -400,7 +408,7 @@ def rails(B, S, rail):
         return 0.0, lambda p: False
     A = np.vstack(ways)
     base = float(B.c.get("base", 0.0))
-    O = [np.asarray(w["P"], float) for w in S["ways"] if not w.get("dual") and len(w["P"]) and
+    O = [np.asarray(w["P"], float) for w in S["ways"] if not w.get("dual") and not w.get("aux") and len(w["P"]) and
          w.get("cls") not in ("footway", "path", "cycleway", "track", "steps")]
     others = np.vstack(O) if O else np.zeros((0, 2))
     n_j = 0.0
@@ -427,6 +435,20 @@ def rails(B, S, rail):
             tap &= np.array([np.hypot(*(others - p).T).min() > 15.0 for p in C])
         n_j += _runs(tap, lambda q: _jersey(B, C[q], nrm[q], z[q]), min_len=20.0)
         near &= ~paved & ~tap
+        if TC.T.get("main_roads"):                             # v102: at a crossing the rail ends 10 m before it, not at the edge of the lane
+            k = 0
+            while k < len(s):
+                if near[k]:
+                    k += 1
+                    continue
+                j = k
+                while j + 1 < len(s) and not near[j + 1]:
+                    j += 1
+                if k > 0 and j + 1 < len(s) and 2 <= j - k + 1 <= 15 and paved[k:j + 1].sum() >= 2:
+                    near[max(k - 3, 0):k] = False
+                    near[j + 1:j + 4] = False
+                    j += 3
+                k = j + 1
         k = 0
         while k < len(s):
             if not near[k]:
