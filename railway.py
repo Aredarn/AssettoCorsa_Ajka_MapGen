@@ -275,6 +275,41 @@ def terrain_points(rail, near, hw):
     return pts[ok], zs[ok]
 
 
+def clear_bed(rail, pts, zp, free=None, log=print):
+    """v101: no ground over the bed: the formation's points come every 6 m, 2.4 m either side, and a point of the land
+    between them stayed at the height of the cutting's top - a green pyramid across the rails (Varoslod, under road 8).
+    free(points) -> True where a street has its own ground. Returns zp"""
+    zp = np.asarray(zp, float).copy()
+    n_, mx = 0, 0.0
+    for t in rail["tracks"]:
+        if t.get("rail_bridge") and t.get("over"):
+            continue
+        P, z = np.asarray(t["P"], float), np.asarray(t["z"], float)
+        if len(P) < 2:
+            continue
+        c = np.nonzero(((pts > P.min(0) - 5) & (pts < P.max(0) + 5)).all(1))[0]
+        a, v = P[:-1], P[1:] - P[:-1]
+        vv = np.maximum((v ** 2).sum(1), 1e-9)
+        for q0 in range(0, len(c), 2000):
+            k = c[q0:q0 + 2000]
+            w = pts[k][:, None] - a[None]
+            u = np.clip((w * v[None]).sum(2) / vv[None], 0.0, 1.0)
+            d = np.hypot(w[..., 0] - u * v[None, :, 0], w[..., 1] - u * v[None, :, 1])
+            j = d.argmin(1)
+            r = np.arange(len(k))
+            dm, zt = d[r, j], z[j] + u[r, j] * (z[j + 1] - z[j])
+            top = zt - np.where(dm < 3.0, 0.45, 0.75)
+            hi = (dm < 4.25) & (zp[k] > top + 0.05)
+            if hi.any() and free is not None:
+                hi[hi] = ~np.asarray(free(pts[k[hi]]), bool)
+            if hi.any():
+                n_ += int(hi.sum())
+                mx = max(mx, float((zp[k] - top)[hi].max()))
+                zp[k[hi]] = top[hi]
+    log("railway: %d ground points on the bed brought down to it (up to %.1f m)" % (n_, mx))
+    return zp
+
+
 def near_rail_mask(rail, px, py, dist=5.0):
     """True where (px, py) is within dist of a track (for keeping trees off the line)"""
     if not rail or not rail["tracks"]:

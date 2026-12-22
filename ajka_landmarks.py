@@ -74,11 +74,13 @@ KISPIAC = 1007405895
 MATS = ["lm_hosp2", "lm_hosp0", "lm_hosp_low", "lm_gallery", "lm_office", "lm_hosp", "lm_school", "lm_silver", "lm_mcd_dark", "lm_mcd_wood", "lm_red",
         "lm_yellow", "lm_helipad", "lm_vmk", "lm_brick", "lm_glass", "lm_roof_brown", "lm_parapet", "beacon_red",
         "lm_timber", "lm_porch", "lm_coop", "lm_planks"]
+MATS += ["chips", "yard"]                                  # v101: the power plant's yard (plant_yard.MATS)
 
 
 def handles(osm_id):
     try:
-        return int(osm_id) in SPECS
+        import plant_yard as PY_                  # v101: the woodchip hall and store by the Gyar utca crossing
+        return int(osm_id) in SPECS or PY_.handles(osm_id)
     except (TypeError, ValueError):
         return False
 
@@ -141,6 +143,9 @@ def _hip(B, c, th, a, b, z, pitch, over, mat):
 
 # ------------------------------------------------------------------ the buildings
 def build_building(B, osm_id, P, tags):
+    import plant_yard as PY_
+    if PY_.handles(osm_id):
+        return PY_.build_building(B, osm_id, _ccw(P))
     sp = SPECS.get(int(osm_id))
     if sp is None:
         return False
@@ -185,7 +190,10 @@ def _gallery(B, P, sp):
         _wall(B, b, a, zf, zf + 1.0, "det_lm_parapet", 3.0, 3.0, "vis")
     # stair towers at both ends of the gallery
     for e in (p0 + d * 2.0, p1 - d * 2.0):
-        c = e + out * 2.2
+        for o_ in (2.2, 1.8, 1.4, 1.0, 0.6):          # (v101: its corner not over the service road beside it)
+            c = e + out * o_
+            if min(B.road_dist(float(q[0]), float(q[1])) for q in (c + out * 1.5 - d * 1.6, c + out * 1.5, c + out * 1.5 + d * 1.6)) > B.hw + 0.25:
+                break
         B.g.box("det_lm_parapet", (c[0], c[1], floor), (3.2, 3.0, top - floor + 1.2), yaw=yaw)
     return True
 
@@ -815,6 +823,10 @@ def build_extras(B, elements, to_local):
         ll = np.asarray(t["poly"], float)
         x, y = to_local(ll[:, 1], ll[:, 0])
         P = _ccw(np.c_[np.ravel(x), np.ravel(y)])
+        # (v101: traced by hand on a photo: a wall stood half a metre in the lane beside it)
+        Q_ = B._push_off(P, 0.6)
+        if Q_ is not None and abs(float(np.ptp(Q_[:, 0]) - np.ptp(P[:, 0]))) < 0.01:
+            P = Q_
         if t["kind"] == "vmk":
             z_lo, floor = _ground(B, P)
             u = 0.0
@@ -898,6 +910,13 @@ def build_extras(B, elements, to_local):
             B.g.box("det_wood", (q[0], q[1], zg), (1.8, 1.0, 0.9), yaw=th)
         n += 1
     B.notes["ajka_landmark_extras"] = n
+    try:                                         # v101: the power plant's side of the Gyar utca crossing (plant_yard.py)
+        import plant_yard as PY_
+        PY_.build(B, elements, to_local)
+    except Exception as e:  # noqa
+        import traceback
+        print("[track] plant yard failed:", e)
+        traceback.print_exc()
 
 
 def beacon(B, x, y, z, size=0.55):
@@ -1016,3 +1035,5 @@ def make_textures(tex_dir):
     d.rectangle((170, 140, 210, 372), fill=(245, 245, 245)); d.rectangle((302, 140, 342, 372), fill=(245, 245, 245))
     d.rectangle((170, 236, 342, 276), fill=(245, 245, 245))
     save(noise(im, 5).filter(ImageFilter.GaussianBlur(0.6)), "lm_helipad")
+    import plant_yard as PY_
+    PY_.make_textures(tex_dir)                             # v101: det_chips, det_yard

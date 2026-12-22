@@ -248,6 +248,14 @@ def corridors():
                 P = np.array(c["P"])
                 _C.append(dict(P=P, n=_normal(P), L=_arc(P), sep=np.array(c["sep"]), z=np.array(c["z"]),
                                ways={int(k): float(v) for k, v in c["ways"].items()}, meet=c["meet"]))
+        # v101: a road under a dual carriageway's bridge needs it this much higher than the elevation model has it
+        # (cache_shared/dual_clear.json: corridor, arc s, dz, half length r; a smooth hump, the same in every region)
+        fc = os.path.join(os.path.dirname(FILE), "dual_clear.json")
+        if os.path.exists(fc):
+            for b in json.load(open(fc, encoding="utf-8")):
+                c = _C[int(b["corridor"])]
+                t = np.clip(1.0 - np.abs(c["L"] - float(b["s"])) / float(b["r"]), 0.0, 1.0)
+                c["z"] = c["z"] + float(b["dz"]) * t * t * (3 - 2 * t)
     return _C
 
 
@@ -392,16 +400,33 @@ def rails(B, S, rail):
         return 0.0, lambda p: False
     A = np.vstack(ways)
     base = float(B.c.get("base", 0.0))
+    O = [np.asarray(w["P"], float) for w in S["ways"] if not w.get("dual") and len(w["P"]) and
+         w.get("cls") not in ("footway", "path", "cycleway", "track", "steps")]
+    others = np.vstack(O) if O else np.zeros((0, 2))
+    n_j = 0.0
     for c in cs:
         s = np.arange(0.0, c["L"][-1], 4.0)
         C = _pos(c, s, np.zeros(len(s)))
-        near = np.zeros(len(s), bool)
         d = [np.hypot(*(A - p).T).min() if len(A) else 1e9 for p in C]
-        near = (np.array(d) < 12.0) & (np.interp(s, c["L"], c["sep"]) - W > 1.4)
-        near &= np.array([min([1e9] + [float(np.hypot(*(np.asarray(k["P"]) - p).T).min()) for k in S.get("decks") or ()]) > 14.0 for p in C])
-        near &= np.array([B.sidx.edge_dist(float(p[0]), float(p[1])) > 0.5 for p in C]) if getattr(B, "sidx", None) else True
+        sep = np.interp(s, c["L"], c["sep"])
+        gap = sep - W
+        ok = (np.array(d) < 12.0)
+        ok &= np.array([min([1e9] + [float(np.hypot(*(np.asarray(k["P"]) - p).T).min()) for k in S.get("decks") or ()]) > 14.0 for p in C])
+        near = ok & (gap > 1.4)
         nrm = _pos(c, s, np.ones(len(s))) - C
         z = np.interp(s, c["L"], c["z"]) - base
+        # v101: where the two carriageways part (the median still narrow and widening, or paved: the hatched nose at
+        # road 8's start east of Ajka, Street View 2026) a concrete barrier, the W-beam only on the full-width median;
+        # not where a street crosses or meets the median
+        paved = np.array([B.sidx.edge_dist(float(p[0]), float(p[1])) <= 0.5 for p in C]) if getattr(B, "sidx", None) \
+            else np.zeros(len(s), bool)
+        taper = np.abs(np.gradient(sep, s)) > 0.004 if len(s) > 1 else np.zeros(len(s), bool)
+        # (a wide grass median that only changes its width, as at Marko, keeps the W-beam: the driver, v100 point 1)
+        tap = ok & (gap > 0.7) & (paved | (taper & (gap < 2.85)))
+        if tap.any() and len(others):
+            tap &= np.array([np.hypot(*(others - p).T).min() > 15.0 for p in C])
+        n_j += _runs(tap, lambda q: _jersey(B, C[q], nrm[q], z[q]), min_len=20.0)
+        near &= ~paved & ~tap
         k = 0
         while k < len(s):
             if not near[k]:
@@ -416,9 +441,58 @@ def rails(B, S, rail):
                 rail(B, S, C[q] + nrm[q] * 0.13, -nrm[q], z[q])
             k = j + 1
 
+    B.notes["median_concrete_barrier_m"] = int(n_j)
+
     def mine(p):
         return any(_near(c["P"], np.asarray(p)[None])[1][0] < 8.0 for c in cs)
     return n_m, mine
+
+
+def _runs(mask, fn, step=4.0, min_len=16.0):
+    """fn(slice) on each run of True at least min_len long -> the summed metres"""
+    n, k = 0.0, 0
+    while k < len(mask):
+        if not mask[k]:
+            k += 1
+            continue
+        j = k
+        while j + 1 < len(mask) and mask[j + 1]:
+            j += 1
+        if (j - k) * step >= min_len:
+            fn(slice(k, j + 1))
+            n += (j - k) * step
+        k = j + 1
+    return n
+
+
+JERSEY = ((-0.305, -0.10), (-0.305, 0.075), (-0.20, 0.33), (-0.075, 0.81), (0.075, 0.81), (0.20, 0.33),
+          (0.305, 0.075), (0.305, -0.10))
+
+
+def _jersey(B, P, nrm, z):
+    """a concrete New Jersey barrier along P (its axis), z the road's height; collidable"""
+    zs = np.convolve(np.r_[z[0], z, z[-1]], [.25, .5, .25], mode="valid")
+    L = _arc(P)
+    m = len(JERSEY)
+    V, F, U = [], [], []
+    for q in range(len(P)):
+        u = 0.0
+        for c, (o, h) in enumerate(JERSEY):
+            p = P[q] + nrm[q] * o
+            V.append((p[0], p[1], zs[q] + h))
+            if c:
+                u += math.hypot(o - JERSEY[c - 1][0], h - JERSEY[c - 1][1])
+            U.append((L[q] / 2.0, u / 2.0))
+    for q in range(len(P) - 1):
+        for c in range(m - 1):
+            a = q * m + c
+            F += [(a, a + m, a + m + 1), (a, a + m + 1, a + 1)]
+    for q in (0, len(P) - 1):                              # the two ends, both ways round
+        a = q * m
+        for c in range(1, m - 1):
+            F += [(a, a + c, a + c + 1), (a, a + c + 1, a + c)]
+    B.g.add("det_concrete", V, F, U, "phys")
+    return float(L[-1])
 
 
 if __name__ == "__main__":

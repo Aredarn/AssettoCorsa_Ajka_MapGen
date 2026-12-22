@@ -1099,6 +1099,96 @@ def l1_trend_closed(z, s_arc, total_len, lam, grid_m=10.0, pre_sigma_m=20.0, ite
     return np.interp(s_arc, np.r_[s10, total_len], np.r_[f, f[0]])
 
 
+def loop_self_bridges(x, y, zr, s_arc, length, hw, kd, loop_osm, to_m, ox, oy, log=print):
+    """v101: where the loop crosses itself and one pass is an OSM bridge (Veszprem: under the 82 bridge by Burger King at
+    km 10.66, over it at km 10.92 after the cloverleaf ramp). The bridge pass is lifted clear of the other (a smooth
+    hump along it, the other pass keeps its height); its samples on the OSM bridge are a deck span (no ground of its
+    own under it; bridges_auto.loop_decks draws the beams, rails, soffit, piers and abutments).
+    -> [dict(span=sample indices, dz=(N,) lift, need, s_up, s_low, low=sample indices of the pass under it, at=(x, y))]"""
+    import bridges_auto as BA_
+    N = len(x)
+    L = np.c_[x, y]
+    br = []
+    for e_ in (loop_osm or {}).get("elements", []):
+        t_ = e_.get("tags", {})
+        g_ = [q_ for q_ in (e_.get("geometry") or []) if q_]
+        if e_.get("type") == "way" and t_.get("highway") and t_.get("bridge") not in (None, "no") and len(g_) >= 2:
+            gx_, gy_ = to_m.transform([q_["lon"] for q_ in g_], [q_["lat"] for q_ in g_])
+            br.append(np.c_[np.asarray(gx_) - ox, np.asarray(gy_) - oy])
+
+    def bdist(P):
+        P = np.atleast_2d(np.asarray(P, float))
+        d = np.full(len(P), 1e9)
+        for B in br:
+            a, ab = B[:-1], np.diff(B, axis=0)
+            for k in range(len(P)):
+                if (np.abs(B - P[k]).min(0) > 80).any():
+                    continue
+                t = np.clip(((P[k] - a) * ab).sum(1) / np.maximum((ab * ab).sum(1), 1e-9), 0, 1)
+                d[k] = min(d[k], float(np.hypot(*(a + ab * t[:, None] - P[k]).T).min()))
+        return d
+
+    def cdist(a, b):
+        d = abs(a - b) % length
+        return min(d, length - d)
+
+    def at_s(q):
+        q = np.asarray(q, float) % length
+        return np.c_[np.interp(q, s_arc, x, period=length), np.interp(q, s_arc, y, period=length)]
+    # candidates: samples with another part of the loop (60+ m of road away) within reach
+    xs = []
+    for i in range(N):
+        for _, j, d in kd.find_range((x[i], y[i], 0.0), 6.0):
+            if j > i and cdist(s_arc[i], s_arc[j]) > 60.0:
+                ii = np.arange(i - 4, i + 5) % N
+                jj = np.arange(j - 4, j + 5) % N
+                for a_, t_, b_, u_ in BA_._segx(L[ii], L[jj]):
+                    sa = s_arc[ii[a_]] + t_ * cdist(s_arc[ii[a_]], s_arc[ii[a_ + 1]])
+                    sb = s_arc[jj[b_]] + u_ * cdist(s_arc[jj[b_]], s_arc[jj[b_ + 1]])
+                    if not any(cdist(sa, q0) < 30.0 and cdist(sb, q1) < 30.0 for q0, q1, *_ in xs):
+                        xs.append((sa % length, sb % length, ii[a_], jj[b_]))
+    out = []
+    for sa, sb, ia, ib in xs:
+        p = at_s([sa])[0]
+        dA = bdist(at_s([sa - 8, sa + 8])).min()
+        dB = bdist(at_s([sb - 8, sb + 8])).min()
+        v1, v2 = L[(ia + 1) % N] - L[ia], L[(ib + 1) % N] - L[ib]
+        sn = abs(v1[0] * v2[1] - v1[1] * v2[0]) / max(np.hypot(*v1) * np.hypot(*v2), 1e-9)
+        if min(dA, dB) > 4.0 or max(dA, dB) < 4.0 or sn < 0.3:
+            log("loop crosses itself at (%.0f, %.0f), km %.3f / %.3f: %s, left as it is" % (
+                p[0], p[1], sa / 1000, sb / 1000, "no OSM bridge on either pass" if min(dA, dB) > 4.0 else
+                ("both passes on a bridge" if max(dA, dB) < 4.0 else "the same road twice")))
+            continue
+        (s_up, i_up), (s_low, i_low) = ((sa, ia), (sb, ib)) if dA < dB else ((sb, ib), (sa, ia))
+        z_up, z_low = float(np.interp(s_up, s_arc, zr)), float(np.interp(s_low, s_arc, zr))
+        need = z_low + BA_.CLEAR_ROAD + BA_.THICK + 0.1 - z_up
+        gap = cdist(s_up, s_low)
+        R = min(max(80.0, 1.6 * max(need, 0.0) / 0.045), gap - 40.0)
+        dd = np.abs(s_arc - s_up)
+        dd = np.minimum(dd, length - dd)
+        tt = np.clip(1.0 - dd / max(R, 1.0), 0.0, 1.0)
+        dz = max(need, 0.0) * tt * tt * (3 - 2 * tt)
+        half = (hw + BA_.EDGE + 2.5) / max(sn, 0.3) + 1.0
+        # the deck: as long as the OSM bridge along the loop (up to +-45 m), at least over the road under it
+        near_ = np.nonzero(dd <= 45.0)[0]
+        onb_ = near_[bdist(L[near_]) < 4.0]
+        lo_, hi_ = -half, half
+        if len(onb_):
+            sg_ = np.array([((s_arc[k] - s_up + length / 2) % length) - length / 2 for k in onb_])
+            lo_, hi_ = min(lo_, float(sg_.min())), max(hi_, float(sg_.max()))
+        sg_all = ((s_arc - s_up + length / 2) % length) - length / 2
+        span = np.nonzero((sg_all >= lo_) & (sg_all <= hi_))[0]
+        dl = np.abs(s_arc - s_low)
+        low = np.nonzero(np.minimum(dl, length - dl) <= 50.0)[0]
+        out.append(dict(span=span, dz=dz, need=need, s_up=s_up, s_low=s_low, low=low, at=(float(p[0]), float(p[1]))))
+        log("loop crosses itself at (%.0f, %.0f): km %.3f over km %.3f on a bridge - lifted %.1f m (over +-%.0f m) to "
+            "%.2f m over the road under it, a %.0f m deck" % (p[0], p[1], s_up / 1000, s_low / 1000, max(need, 0.0), R,
+                                                             BA_.CLEAR_ROAD + BA_.THICK + 0.1, hi_ - lo_))
+        if 1.5 * max(need, 0.0) / max(R, 1.0) > 0.08:
+            log("  WARNING: the ramp to it is steep (%.0f %%)" % (150 * need / R))
+    return out
+
+
 def limit_grade(z, ds, gmax, step, sigma_m=18.0, iters=600):
     """Spread climbs steeper than gmax over a longer distance. Only the stretches that break the limit (plus 60 m
     each side) are smoothed, over and over until none does, so the rest of the profile and the end heights
@@ -1192,8 +1282,10 @@ def write_grass_fx(ac_dir, det_mats, with_landuse):
                     "KEY_0 = ksEmissive\nVALUE_0 = 255, 200, 140, 0.05\nVALUE_0_OFF = 0, 0, 0\nCONDITION = NIGHT_SMOOTH\n"
                     "\n[MATERIAL_ADJUSTMENT_1]\nACTIVE = 1\nDESCRIPTION = lit house windows\nMATERIALS = det_window_lit, det_bldlit\n"
                     "KEY_0 = ksEmissive\nVALUE_0 = 255, 176, 96, 0.014\nVALUE_0_OFF = 0, 0, 0\nCONDITION = NIGHT_SMOOTH\n"
-                    "\n[MATERIAL_ADJUSTMENT_2]\nACTIVE = 1\nDESCRIPTION = traffic signal lamps\nMATERIALS = det_red_light\n"
-                    "KEY_0 = ksEmissive\nVALUE_0 = 255, 30, 20, 0.02\nVALUE_0_OFF = 0, 0, 0\nCONDITION = NIGHT_SMOOTH\n"
+                    "\n[MATERIAL_ADJUSTMENT_2]\nACTIVE = 1\nDESCRIPTION = traffic signals: the red lamp\nMATERIALS = det_sig_red\n"
+                    "KEY_0 = ksEmissive\nVALUE_0 = 255, 30, 20, 0.03\nVALUE_0_OFF = 255, 30, 20, 0.012\nCONDITION = NIGHT_SMOOTH\n"
+                    "\n[MATERIAL_ADJUSTMENT_4]\nACTIVE = 1\nDESCRIPTION = traffic signals: the green lamp\nMATERIALS = det_sig_green\n"
+                    "KEY_0 = ksEmissive\nVALUE_0 = 30, 255, 140, 0.03\nVALUE_0_OFF = 30, 255, 140, 0.012\nCONDITION = NIGHT_SMOOTH\n"
                     "\n[MATERIAL_ADJUSTMENT_3]\nACTIVE = 1\nDESCRIPTION = level crossings: the white lamp (the way is clear)\n"
                     "MATERIALS = det_xing_white\nKEY_0 = ksEmissive\nVALUE_0 = 255, 250, 235, 0.03\n"
                     "VALUE_0_OFF = 255, 250, 235, 0.012\nCONDITION = NIGHT_SMOOTH\n")
@@ -1712,6 +1804,47 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
          float(np.sqrt(np.mean(dz_lim ** 2))), float(np.abs(dz_lim).max())))
     log("road elevation %.0f - %.0f m, max grade %.1f %%, median %.1f %%, total climb ~%.0f m" %
         (zr.min(), zr.max(), grade.max() * 100, 100 * np.median(grade), np.clip(np.diff(np.r_[zr, zr[0]]), 0, None).sum()))
+    # v101: the loop over itself on a bridge (Burger King's cloverleaf in Veszprem): lifted clear, a deck span
+    loop_xs, loop_deck = [], np.zeros(N, bool)
+    try:
+        loop_xs = loop_self_bridges(x, y, zr, s_arc, length, hw, kd, load_json(os.path.join(CACHE_DIR, "loop_osm.json")),
+                                    to_m, ox, oy, log=log)
+        for xs_ in loop_xs:
+            zr = zr + xs_["dz"]
+            loop_deck[xs_["span"]] = True
+    except Exception as e:  # noqa
+        import traceback
+        log("loop crossings skipped:", e)
+        traceback.print_exc()
+    kd_nd = kd_fl = None
+    if loop_deck.any():
+        # ... and without the lifted road either side of it: the ground under and beside a deck is the land's own
+        lift_ = np.zeros(N)
+        for xs_ in loop_xs:
+            lift_ = lift_ + xs_["dz"]
+        fl_idx = np.nonzero((lift_ < 0.3) & ~loop_deck)[0]
+        kd_fl = kdtree.KDTree(len(fl_idx))
+        for k_, i_ in enumerate(fl_idx):
+            kd_fl.insert((x[i_], y[i_], 0.0), k_)
+        kd_fl.balance()
+        # the centre line without the deck spans: the ground under a deck follows the road below it
+        nd_idx = np.nonzero(~loop_deck)[0]
+        kd_nd = kdtree.KDTree(len(nd_idx))
+        for k_, i_ in enumerate(nd_idx):
+            kd_nd.insert((x[i_], y[i_], 0.0), k_)
+        kd_nd.balance()
+
+    def near_ground_(P_, pi_, pd_):
+        """nearest loop sample of points P_ for the ground: not a deck span sample"""
+        if kd_nd is None:
+            return pi_, pd_
+        m_ = loop_deck[pi_]
+        if m_.any():
+            # (the flat road only: the lifted road at a span's ends would take the ground in front of its abutments)
+            q_, d_ = nearest_many(kd_fl, np.asarray(P_, float)[m_])
+            pi_, pd_ = pi_.copy(), pd_.copy()
+            pi_[m_], pd_[m_] = fl_idx[q_], d_
+        return pi_, pd_
 
     # ---- real carriageway width per road (OSM has no width tags here; measured on Street View / satellite:
     #      82 ~7 m, 832 ~6.6 m, 8301 ~6 m, 83123 ~5.6 m). hw stays the widest half width for all clearances.
@@ -2042,6 +2175,8 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                     step=step, ground=None, to_local=det_prep["to_local"], hwv=hwv,
                     town_extras=bool(TC.T.get("town_extras")))
         ditch, dstats = detail_build.ditch_plan(dctx, det_prep["elements"])
+        if ditch is not None and loop_deck.any():
+            ditch[loop_deck] = False                             # (v101: none along a bridge span of the loop)
         log("ditches: %.1f km of roadside ditch (%d OSM ditches used, %d culverts at side roads)" %
             (dstats["ditch_km"], dstats["osm_ditches"], dstats["culverts"]))
 
@@ -2279,6 +2414,11 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
     # roundabouts as one piece (roundabouts.py): every ring of the open-world streets and of the loop road, with a
     # levelled plane; where the loop runs round one, its profile is the plane there (blended out over 25 m)
     S_rb = det_prep.get("streets") if det_prep is not None else None
+    if S_rb is not None and loop_xs:
+        S_rb["loop_decks"] = [dict(span=xs_["span"], low=xs_["low"], at=xs_["at"],
+                                   edge=SHOULDER_W if SHOULDER and TC.T.get("shoulder", True) else 0.0)
+                              for xs_ in loop_xs]                                     # (bridges_auto.loop_decks)
+        S_rb["over_loop"] = [(*xs_["at"], 85.0) for xs_ in loop_xs]                 # (streets.own_level)
     if S_rb and S_rb.get("ways") and TC.T.get("open_streets"):
         try:
             import roundabouts as _RB
@@ -2322,9 +2462,27 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
     pts = np.vstack([ring, dpts, grid])
     extra_dz = np.r_[np.zeros(len(ring)), ddz, np.zeros(len(grid))]
     pi, pd = nearest_many(kd, pts)
+    pi_all_ = pi
+    pi, pd = near_ground_(pts, pi, pd)
     z_dem = dem_at(pts[:, 0], pts[:, 1])
     w = 1.0 - smoothstep((pd - hw) / BLEND_DIST)
     zp = z_dem * (1 - w) + zr[pi] * w + extra_dz
+    if loop_deck.any():
+        # v101: under a loop deck span the ground is the road's below; never up into the deck
+        und_ = np.nonzero(loop_deck[pi_all_])[0]
+        uq_, ud_ = nearest_many(kd_fl, pts[und_])
+        uq_ = fl_idx[uq_]
+        wu_ = 1.0 - smoothstep((ud_ - hw) / BLEND_DIST)
+        zu_ = z_dem[und_] * (1 - wu_) + zr[uq_] * wu_ + extra_dz[und_]
+        zp[und_] = np.minimum(zu_, zr[pi_all_[und_]] - 1.15 - 0.4)
+        bi_ = np.r_[np.nonzero(loop_deck)[0], N + np.nonzero(loop_deck)[0]]
+        bq_, bd_ = nearest_many(kd_fl, bnd[bi_])
+        bq_ = fl_idx[bq_]
+        wb_ = 1.0 - smoothstep((bd_ - hw) / BLEND_DIST)
+        zb_new_ = dem_at(bnd[bi_, 0], bnd[bi_, 1]) * (1 - wb_) + zr[bq_] * wb_
+        zb_deck_ = (bi_, np.minimum(zb_new_, zr[bi_ % N] - 1.15 - 0.4))       # (set on zb before the triangulation)
+        log("loop deck spans: %d road-edge points and %d ground points under them brought down to the ground below" % (
+            len(bi_), len(und_)))
 
     S_st = det_prep.get("streets") if det_prep is not None else None
     st_row = np.zeros(len(pts), bool)          # terrain points that keep the ground under the street meshes
@@ -2393,7 +2551,8 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 import dual as _DU
                 tp0_, tp1_ = _DU.pins(S_st, tp0_, tp1_, log=log)      # (dual carriageways: both sides at one height)
                 tp0_, tp1_ = _BA.pins(S_st, tp0_ | pins_[0], np.where(tp0_, tp1_, pins_[1]), rail=det_prep.get("railway"),
-                                      near_loop=lambda P_: nearest_many(kd, np.asarray(P_, float)), hw=hw, log=log)
+                                      near_loop=lambda P_: nearest_many(kd, np.asarray(P_, float)), hw=hw, log=log,
+                                      loop=(np.c_[x, y], np.asarray(zr, float)))
             except Exception as e:  # noqa
                 import traceback
                 log("bridges failed:", e)
@@ -2670,7 +2829,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             cap_ = NET_.surface(S_st, pts[on_]) if NET_ is not None else _ST.surface_z(S_st, pts[on_])
             if "loop_z_" in dir():
                 zl_, de_ = loop_z_(pts[on_])
-                wb_ = _ST.loop_w(de_)
+                wb_ = _ST.own_level(S_st, pts[on_], cap_, zl_, de_, _ST.loop_w(de_))
                 cap_ = cap_ * (1 - wb_) + (np.asarray(zl_) - 0.03) * wb_
             ok_ = np.isfinite(cap_)
             cap_ = cap_ + np.where(NET_.field_at(S_st, pts[on_]) > 0.1, NET_.EDGE_LOW, 0.0) if NET_ is not None else cap_
@@ -2687,7 +2846,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         if len(k_b):
             capb_ = NET_.surface(S_st, pts[k_b])
             zl_, de_ = loop_z_(pts[k_b])
-            wb_ = _ST.loop_w(de_)
+            wb_ = _ST.own_level(S_st, pts[k_b], capb_, zl_, de_, _ST.loop_w(de_))
             capb_ = capb_ * (1 - wb_) + (np.asarray(zl_) - 0.03) * wb_
             z_old_ = zp[k_b].copy()
             z_new_ = np.clip(z_old_, capb_ - 0.05 - 0.6 * fb_[k_b], capb_ + 0.02 + 0.35 * fb_[k_b])
@@ -2771,12 +2930,42 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
     if S_st and S_st.get("decks"):
         import bridges_auto as _BA
         pts, zp = _BA.clamp_terrain(S_st, pts, zp, log=log)
+    if det_prep is not None and (det_prep.get("railway") or {}).get("tracks"):
+        try:
+            import railway as _RW
+
+            def rail_free_(P_):                                      # (level crossings keep the street's ground, the loop its own)
+                f_ = nearest_many(kd, P_)[1] < hw + 3.0
+                if S_st is not None and S_st.get("net") is not None:
+                    import roadnet as _NR2
+                    f_ = f_ | (_NR2.field_at(S_st, P_) < 2.8)
+                return f_
+            zp = _RW.clear_bed(det_prep["railway"], pts, zp, rail_free_, log=log)
+        except Exception as e:  # noqa
+            import traceback
+            log("railway bed skipped:", e)
+            traceback.print_exc()
     for att_ in range(4):
         allp = np.vstack([bnd, pts])
+        if loop_deck.any():
+            zb[zb_deck_[0]] = zb_deck_[1]                 # (v101: a loop deck span's edges: the ground under it)
+            # ... and points added since (the street network's rows follow the loop's height: green cones up to the
+            # deck, Burger King's bridge): no ground beside or under a span higher than the land there
+            gi_, gd_ = nearest_many(kd, pts)
+            gk_ = np.nonzero(loop_deck[gi_] & (gd_ < hw + 25.0))[0]
+            if len(gk_):
+                gq_, ge_ = nearest_many(kd_fl, pts[gk_])
+                gw_ = 1.0 - smoothstep((ge_ - hw) / BLEND_DIST)
+                gz_ = dem_at(pts[gk_, 0], pts[gk_, 1]) * (1 - gw_) + zr[fl_idx[gq_]] * gw_
+                gz_ = np.minimum(gz_, zr[gi_[gk_]] - 1.15 - 0.4)
+                gh_ = zp[gk_] > gz_ + 0.4
+                zp[gk_[gh_]] = gz_[gh_]
+                log("loop deck spans: %d later ground points beside and under them brought down too" % int(gh_.sum()))
         allz = np.r_[zb, zp]
         log("triangulating %d points ..." % len(allp))
         t0 = time.time()
-        edges = [(i, (i + 1) % N) for i in range(N)] + [(N + i, N + (i + 1) % N) for i in range(N)]
+        # (v101: no road edge in the ground under a loop deck span: it cut the road below and left holes at its edge)
+        edges = [(o_ + i, o_ + (i + 1) % N) for o_ in (0, N) for i in range(N) if not (loop_deck[i] and loop_deck[(i + 1) % N])]
         verts2d = [Vector(p) for p in allp.tolist()]
         ov, oe, of, orig_v, _, _ = delaunay_2d_cdt(verts2d, edges, [], 0, 1e-4)
         log("  CDT done in %.1f s: %d verts, %d faces" % (time.time() - t0, len(ov), len(of)))
@@ -2812,7 +3001,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         bvh_t_ = _BVH.FromPolygons(np.c_[ov, vz].tolist(), tri[t_ok_].tolist())
         za_ = NET_.surface(S_st, Qc_) + NET_.LIFT
         zl_, de_ = loop_z_(Qc_)
-        wb_ = _ST.loop_w(de_)
+        wb_ = _ST.own_level(S_st, Qc_, za_, zl_, de_, _ST.loop_w(de_))
         za_ = za_ * (1 - wb_) + np.asarray(zl_) * wb_
         zt_ = np.full(len(Qc_), -1e9)
         for q_ in range(len(Qc_)):
@@ -2833,7 +3022,10 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
     P = ov[tri]                       # (K,3,2)
     cen = P.mean(axis=1)
     ci_all, cd = nearest_many(kd, cen)
+    ci_all, cd = near_ground_(cen, ci_all, cd)          # (v101: the ground under a loop deck span is kept)
     all_b = (first[tri] < nB).all(axis=1) & (first[tri] >= 0).all(axis=1)
+    if loop_deck.any():
+        all_b &= ~(loop_deck[first[tri] % N] & (first[tri] >= 0) & (first[tri] < nB)).any(axis=1)
     inside_road = all_b & (cd < hw + 0.2)
     # nor any other ground triangle on the loop road's carriageway where the loop mesh lies (a roundabout's cut-row
     # points made a few lie flat in its surface: a line of grass flickered across the road at every loop roundabout)
@@ -3035,6 +3227,21 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         bank = steep & ~cliff
         tcls[bank & (tcls >= 4)] = landuse_build.IDX["terrain_meadow"]   # no crops on a 25 degree bank
         tcls[cliff] = 2
+        if loop_deck.any():                                          # v101: grass under the loop's own bridge, no crops
+            di_ = np.nonzero(loop_deck)[0]
+            dk_ = np.nonzero((tcls >= 4) & (cen[:, 0] > x[di_].min() - 20) & (cen[:, 0] < x[di_].max() + 20) &
+                             (cen[:, 1] > y[di_].min() - 20) & (cen[:, 1] < y[di_].max() + 20))[0]
+            if len(dk_):
+                dd_ = np.hypot(cen[dk_, 0][:, None] - x[di_][None], cen[dk_, 1][:, None] - y[di_][None]).min(1)
+                tcls[dk_[dd_ < hw + 9.0]] = 0
+        for dx_, dy_, dr_ in (S_st or {}).get("over_loop") or ():    # v101: the banks of a bridge over the loop are grass
+            tcls[(slope > 9.0) & ((tcls >= 4) | (tcls == 2)) &
+                 (np.hypot(cen[:, 0] - dx_, cen[:, 1] - dy_) < dr_ + 45.0)] = 0
+        for d_ in (S_st or {}).get("decks") or ():                   # ... and every other bridge's: no bare rock on its banks
+            Pd_ = np.asarray(d_["P"], float)
+            dr_ = 0.5 * float(np.hypot(*(Pd_[-1] - Pd_[0]))) + 60.0
+            tcls[(tcls == 2) & (raw_c != landuse.BARE) &
+                 (np.hypot(cen[:, 0] - Pd_[:, 0].mean(), cen[:, 1] - Pd_[:, 1].mean()) < dr_)] = 0
     else:
         tcls[steep] = 2
     if WAT is not None and lu is not None:
@@ -3574,7 +3781,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             if _NETg.field_at(S_st, q_)[0] < 0.0:
                 zs_ = float(_NETg.surface(S_st, q_)[0])
                 zl_, de_ = loop_z_(q_)
-                wl_ = float(_ST.loop_w(de_)[0])
+                wl_ = float(_ST.own_level(S_st, q_, zs_, zl_, de_, _ST.loop_w(de_))[0])
                 return zs_ * (1 - wl_) + (float(zl_[0]) - 0.03) * wl_ - base
         _, i_, _d = kd.find((float(px), float(py), 0.0))          # under the road: the road surface
         return float(zrb[i_])
@@ -3934,7 +4141,8 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 log("roadside hedges (Street View survey): %d shrubs and young trees" % len(hd_))
             if CROP_CARDS:
                 import kn5_writer as _K
-                cards = landuse_build.crop_cards(lu, x, y, nx, ny, tx, ty, hw, step, kd.find, ground_fn, VERGE_M)
+                cards = landuse_build.crop_cards(lu, x, y, nx, ny, tx, ty, hw, step, kd.find, ground_fn, VERGE_M,
+                                                 clear=(S_st or {}).get("over_loop") or ())
                 n_cards = 0
                 for ckey, (V, F, U) in cards.items():
                     mt = material(ckey, (0.3, 0.4, 0.1, 1), rough=0.9)
@@ -4172,6 +4380,14 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             if extra_trees:
                 ke_ = ~_FU.clear_mask([t_[0] for t_ in extra_trees], [t_[1] for t_ in extra_trees])
                 extra_trees = [t_ for t_, b_ in zip(extra_trees, ke_) if b_]
+        if TC.NAME == "ajka":                                 # v101: the plant's yards by the Gyar utca crossing (plant_yard.py;
+            import plant_yard as _PYt                         # OSM's wood 320532061 covers the bare gravel yard)
+            op_ = ~_PYt.clear_mask(cx_[keep_t], cy_[keep_t])
+            keep_t, pz = keep_t[op_], pz[op_]
+            if extra_trees:
+                ke_ = ~_PYt.clear_mask(np.array([t_[0] for t_ in extra_trees], float), np.array([t_[1] for t_ in extra_trees], float))
+                extra_trees = [t_ for t_, b_ in zip(extra_trees, ke_) if b_]
+            log("plant yard: %d trees / bushes off the yards" % int((~op_).sum()))
         try:
             import places as _PLt
             if _PLt.STATE:                                   # the meadow at Szent Istvan u. 59, the yard of Kele u. 15
@@ -4715,6 +4931,11 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                                       extra_mats=dict(det_kn5_mats, **lu_kn5_mats))
             if GRASS_FX:
                 write_grass_fx(ac_dir, det_kn5_mats, lu is not None)
+            try:
+                import road_clear                            # v101: for bridges/v101/onroad.py (nothing on a carriageway)
+                road_clear.write_ref(os.path.join(os.path.dirname(os.path.abspath(ac_dir)), "onroad_ref.npz"), det_prep.get("streets") if det_prep is not None else None)
+            except Exception as e:  # noqa
+                log("onroad_ref not written:", e)
             if layout_dummies:
                 # one more layout from the first start: AI on the right-hand lane at the speed limits ("traffic")
                 first_ = next(iter(layout_dummies.values()))

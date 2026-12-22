@@ -542,6 +542,12 @@ def _tile_field(net, key):
             for x_, y_, g_ in md:
                 strip |= (X - x_) ** 2 + (Y - y_) ** 2 < (g_ / 2 + 1.6) ** 2
             F = np.where(strip, np.maximum(F, Pl), F)
+    # v101: a street that passes over the loop on a bridge does not join it: no corner curves down to the loop beside
+    # its abutments (a black wall of asphalt from the deck's end to the road under it, Marko)
+    for cx_, cy_, r_ in net.get("over") or ():
+        if xs[0] - r_ < cx_ < xs[-1] + r_ and ys[0] - r_ < cy_ < ys[-1] + r_:
+            m_ = np.hypot(xs[None, :] - cx_, ys[:, None] - cy_) < r_
+            F = np.where(m_, np.maximum(F, Pl), F)
     # ease every corner (a small Gaussian on the distance field), then back to the tile itself
     ker = np.exp(-0.5 * (np.arange(-PAD, PAD + 1) * GRID / BLUR) ** 2)
     ker /= ker.sum()
@@ -848,7 +854,12 @@ def prepare(S, L, log=print, bbox=None, trace=False):
     net = dict(M=M, conn=conn, rbs=rbs, loop=_Loop(L, rbs), chain_of=chain_of)
     import streets as ST_
     md_ = [np.c_[M_, g_][g_ < 8.0] for M_, g_ in ST_.medians(dict(ways=S["ways"]))]
+    md_ += ST_.dual_medians(S)                         # v101: a dual road whose other side is the loop (Veszprem, road 8)
     net["med"] = np.vstack(md_) if md_ else np.zeros((0, 3))
+    import bridges_auto as BA_
+    net["over"] = BA_.over_loop(S, L["x"], L["y"], 14.0)
+    if net["over"]:
+        log("road network: %d bridges over the loop road, kept off it" % len(net["over"]))
     try:
         import wear as WR
         WR.potholes(S, L, log=log)
@@ -1155,7 +1166,7 @@ def settle(S, loop_z, zr, log=print):
     n = len(V)
     A = surface_raw(S, V) + LIFT
     zl, de = loop_z(V)
-    wl = ST.loop_w(de)
+    wl = ST.own_level(S, V, A, zl, de, ST.loop_w(de))
     A = A * (1 - wl) + np.asarray(zl, float) * wl
     zr = np.asarray(zr, float)
     Nl = len(zr)
@@ -1421,7 +1432,7 @@ def terrain_points(S, loop_z=None):
         Z = np.r_[Z, RB.plane_z(rb, G)]
     if loop_z is not None:
         zl, de = loop_z(P)
-        wb = ST.loop_w(de)
+        wb = ST.own_level(S, P, Z, zl, de, ST.loop_w(de))
         Z = Z * (1 - wb) + (np.asarray(zl) - 0.03) * wb
     return P, Z - D
 
@@ -1559,6 +1570,9 @@ def _edges(B, S, net, V, F):
     KV, KF, KU, GV, GF, GU, WV, WF, WU = [], [], [], [], [], [], [], [], []
     nk = ng = 0
     km = gm = 0.0
+    import bridges_auto as BA_
+    dends = BA_.ends(S)
+    zb_ = float(B.c.get("base", 0.0))
     rng = np.random.default_rng(7)
     for start in list(nxt):
         while nxt.get(start):
@@ -1601,6 +1615,17 @@ def _edges(B, S, net, V, F):
             if not closed:
                 valid[-1] = False
                 ds[-1] = 0.01
+            # v101: no kerb and no worn edge across the square end where a bridge's deck carries on
+            sqe = np.zeros(len(L), bool)
+            Pm = (P + np.roll(P, -1, axis=0)) / 2
+            for p_, u_, h_, z_ in dends:
+                if not (np.abs(P[:, :2] - p_).max(1) < h_ + 3.0).any():
+                    continue
+                v_ = Pm[:, :2] - p_
+                sqe |= (en @ u_ > 0.35) & (v_ @ u_ > -1.6) & (v_ @ u_ < 1.0) & \
+                    (np.abs(v_[:, 0] * -u_[1] + v_[:, 1] * u_[0]) < h_ + 0.6) & (np.abs(Pm[:, 2] + zb_ - z_) < 1.5)
+            if sqe.any():
+                B.notes["kerb_off_deck_ends_m"] = round(B.notes.get("kerb_off_deck_ends_m", 0.0) + float(ds[sqe].sum()), 1)
             s = np.r_[0.0, np.cumsum(ds)]
             m = len(L)
             idx = np.r_[np.arange(m), 0]
@@ -1612,7 +1637,7 @@ def _edges(B, S, net, V, F):
             # (v100: and the back, 0.35 m down - where the ground behind lies lower one saw the sky under the stone)
             prof = ((0.0, -0.02, 0.0), (KERB_FACE, KERB_H, 0.12), (KERB_TOP, KERB_H - 0.005, 0.27), (KERB_TOP + 0.02, -0.35, 0.45))
             n_p = len(prof)
-            on = (fk[:-1] > 0.04) & (fk[1:] > 0.04) & valid
+            on = (fk[:-1] > 0.04) & (fk[1:] > 0.04) & valid & ~sqe
             if on.any():
                 R = np.stack([np.c_[pk + nk_ * o, z + (h * fk if h > 0 else h)] for o, h, _ in prof], 1)      # (m + 1, n_p, 3)
                 U = np.stack([np.c_[np.full(m + 1, u), s / 2.0] for _, _, u in prof], 1)
@@ -1634,7 +1659,7 @@ def _edges(B, S, net, V, F):
                 WF.append(np.vstack([np.c_[a0, a1, a1 + 1], np.c_[a0, a1 + 1, a0 + 1]]))       # facing out
                 B.notes["asphalt_side_m"] = int(B.notes.get("asphalt_side_m", 0) + ds[side].sum())
             # worn edge
-            off = valid & (fk[:-1] <= 0.04) & (fk[1:] <= 0.04) & (Sn[L][:, 0] == 0) & (Sn[np.roll(L, -1)][:, 0] == 0) & wear[L] & wear[np.roll(L, -1)]
+            off = valid & ~sqe & (fk[:-1] <= 0.04) & (fk[1:] <= 0.04) & (Sn[L][:, 0] == 0) & (Sn[np.roll(L, -1)][:, 0] == 0) & wear[L] & wear[np.roll(L, -1)]
             if off.any():
                 wd = 0.42 + 0.06 * np.sin(s * 0.31 + rng.uniform(0, 6)) + 0.03 * np.sin(s * 0.83 + rng.uniform(0, 6))
                 wd = wd * np.where(wide[L], 1.0, 0.6)[idx]
@@ -1724,6 +1749,12 @@ def _footpath_band(B, S, net, key, main, mat, tile):
         ok &= ~RB.in_outline(S, cen, margin=1.5)
         for rb in S["rbs"]:
             ok &= np.hypot(cen[:, 0] - rb["c"][0], cen[:, 1] - rb["c"][1]) > rb["r_out"] + 1.0
+    if S.get("decks"):
+        import bridges_auto as BA_
+        i_ = np.nonzero(ok)[0]
+        off_ = i_[BA_.past_end(S, cen[i_], lambda q: surface(S, q))]
+        ok[off_] = False
+        B.notes["footpath_off_decks"] = B.notes.get("footpath_off_decks", 0) + len(off_)
     # the band's triangles alternate between the kerb's side and the outer side: cut one by one they left a saw blade
     # beside the roundabouts. Single teeth and scraps go
     E_ = np.sort(np.vstack([Fw[:, [0, 1]], Fw[:, [1, 2]], Fw[:, [2, 0]]]).astype(np.int64), axis=1)

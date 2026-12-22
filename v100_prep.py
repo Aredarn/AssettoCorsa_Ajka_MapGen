@@ -18,7 +18,10 @@ REG = dict(
     wp=[("Márkó", 47.1230, 17.8160), ("Veszprém", 47.0933, 17.9080), ("Zirc", 47.2626, 17.8730), ("Pénzesgyőr", 47.2320, 17.7900),
         ("Hárskút", 47.1800, 17.8080), ("Márkó", 47.1230, 17.8160)],
     spurs=[("77", (47.0933, 17.9080), (46.9870, 17.7000))],
-    circles=[(17.9055, 47.0935, 800.), (17.8960, 47.0975, 330.), (17.8718, 47.0549, 800.), (17.7874, 47.0083, 800.), (17.9490, 47.1444, 900.), (17.9164, 47.2078, 600.)]),
+    circles=[(17.9055, 47.0935, 800.), (17.8960, 47.0975, 330.), (17.8718, 47.0549, 800.), (17.7874, 47.0083, 800.), (17.9490, 47.1444, 900.), (17.9164, 47.2078, 600.)],
+    # v101 (the driver: "Veszprém körgyűrű hiányzik"): the ring road whole, straight from the OSM ways (road 8 Nyugati / Déli / Keleti
+    # útgyűrű, 830 Északi / Észak-keleti útgyűrű, Házgyári út), not routed
+    osm_names=("útgyűrű", "Házgyári út")),
   links=dict(
     # (name, lat, lon); the built roads between them (8402, 83, 8) fall on the old regions' ground and are dropped by the build
     wp=[("Ajka", 47.1330, 17.5470), ("Noszlop", 47.1811, 17.4583), ("Pápakovácsi", 47.2555607, 17.489304), ("Ganna", 47.2386078, 17.5337247), ("Pápa", 47.3247471, 17.4871097),
@@ -74,6 +77,14 @@ if ROUTE:
     NL = [LL[new]]
 for n, g in SP.items():
     a, b, c = dens(g); k = ~built(b); print("spur %s %.1f km, new %.1f km" % (n, a[-1] / 1000, k.sum() / 100)); NL.append(c[k])
+if REG.get("osm_names") and os.path.exists(CACHE + "/osm_area.json"):
+    nl0, km_ = len(NL), 0.0
+    for e in json.load(open(CACHE + "/osm_area.json", encoding="utf-8"))["elements"]:
+        T = e.get("tags") or {}; g = [p for p in (e.get("geometry") or []) if p]
+        if e["type"] == "way" and T.get("highway") in DRIVE and len(g) >= 2 and any(s in T.get("name", "") for s in REG["osm_names"]):
+            a, b, c = dens([(p["lon"], p["lat"]) for p in g], 5.); k = ~built(b)
+            if k.sum() >= 2: NL.append(c[k]); km_ += k.sum() * 5. / 1000
+    print("osm_names %s: %d ways, new %.1f km" % (REG["osm_names"], len(NL) - nl0, km_))
 if "--osm" in sys.argv:
     A = osm_api.area(np.vstack(NL).tolist()); print("osm_area: %d elements, bbox %s" % (len(A["elements"]), A["bbox"])); print("OSM DONE")
 if "--corridor" in sys.argv:

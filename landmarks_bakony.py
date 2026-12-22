@@ -140,6 +140,10 @@ def _walls(B, elements, to_local):
         G = [p for p in e.get("geometry") or [] if p]
         x, y = to_local(np.array([p["lon"] for p in G]), np.array([p["lat"] for p in G]))
         Q = np.c_[np.ravel(x), np.ravel(y)].astype(float)
+        has_ = (getattr(B, "c", None) or {}).get("has_ground")
+        if has_ is not None and not all(has_(float(q[0]), float(q[1])) for q in Q):
+            B.notes["kinizsi_wall_skipped"] = 1               # (the castle lies outside this region's ground)
+            continue
         far, B.g.far = B.g.far, True
         try:
             if e["id"] == YARD:

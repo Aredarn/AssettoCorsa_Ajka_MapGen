@@ -21,7 +21,7 @@ import os
 
 import numpy as np
 
-MATERIALS = ["det_shopatlas", "det_green_light", "det_fuel_mol", "det_fuel_shell", "det_fuel_omv", "det_fuel_mpetrol",
+MATERIALS = ["det_shopatlas", "det_sig_red", "det_sig_green", "det_sig_red_off", "det_sig_amber_off", "det_sig_green_off", "det_fuel_mol", "det_fuel_shell", "det_fuel_omv", "det_fuel_mpetrol",
              "det_fuel_generic"]
 SIGN_KEYS = ["yield", "stop", "r_roundabout"]          # Mapillary-style painted sign faces used here (det_sg_*)
 
@@ -95,7 +95,11 @@ def make_textures(tex_dir):
         d.text(((W - (b[2] - b[0])) / 2 - b[0], (H - (b[3] - b[1])) / 2 - b[1]), text, font=f, fill=fg)
         im.paste(tile, (c * W, r * H))
     im.save(os.path.join(tex_dir, "det_shopatlas_diff.png"))
-    Image.new("RGB", (64, 64), (40, 230, 90)).save(os.path.join(tex_dir, "det_green_light_diff.png"))
+    # v101 (the signals looked red and green at once, and the amber lens was the street lamps' own glass: it shone as a street
+    # lamp at night): lit lamps have their own two materials (ext_config lights them), the others are dark lenses
+    for k, c in (("red", (235, 28, 22)), ("green", (30, 225, 120)), ("red_off", (52, 14, 13)), ("amber_off", (54, 38, 10)),
+                 ("green_off", (10, 40, 27))):
+        Image.new("RGB", (64, 64), c).save(os.path.join(tex_dir, "det_sig_%s_diff.png" % k))
     for k, (text, bg, fg, stripe) in FUEL.items():
         DT._text_band(os.path.join(tex_dir, "det_fuel_%s_diff.png" % k), text, bg, fg, underline=[stripe, stripe])
 
@@ -222,11 +226,48 @@ def sign(B, p, face, faces, h_top=2.4, size=0.65, post=True):
     p = _off_net(B, p)
     if p is None:
         return
-    zg = B.ground(float(p[0]), float(p[1]))
-    if post:
-        B.g.box("det_metal", (p[0], p[1], zg - 0.3), (0.07, 0.07, h_top + 0.3), uv_full=True)
+    if hasattr(B, "out_of_buildings"):                     # v101: no sign inside a house (the driver: things overlap)
+        q_ = B.out_of_buildings(float(p[0]), float(p[1]))
+        if q_ is None:
+            B.notes["signs_in_building_dropped"] = B.notes.get("signs_in_building_dropped", 0) + 1
+            return
+        p = np.array(q_, float)
     f = np.asarray(face, float)
     f = f / max(np.linalg.norm(f), 1e-9)
+    # v101: two signs a hand apart (two Mapillary detections of one post, a yield sign by a crossing sign) share one
+    # post: the second's boards go under the first's, or on its back when they face the other way
+    reg = B.__dict__.setdefault("_sign_posts", {})
+    key = (int(math.floor(p[0] / 2.0)), int(math.floor(p[1] / 2.0)))
+    old_ = None
+    if post:
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for e in reg.get((key[0] + dx, key[1] + dy), ()):
+                    if np.hypot(e["p"][0] - p[0], e["p"][1] - p[1]) < 1.0 and (old_ is None or
+                            np.hypot(e["p"][0] - p[0], e["p"][1] - p[1]) < np.hypot(old_["p"][0] - p[0], old_["p"][1] - p[1])):
+                        old_ = e
+    if old_ is not None:
+        p, zg = old_["p"], old_["zg"]
+        n_b = len(faces)
+        if float(np.dot(f, old_["f"])) <= -0.5 and old_["back"] is None:
+            h_top = old_["top"]                            # back to back, at the same height
+            old_["back"] = h_top - n_b * (size + 0.08)
+        else:
+            low = min(old_["low"], old_["back"] if old_["back"] is not None else 1e9)
+            h_top = low - 0.06
+            if h_top - n_b * (size + 0.08) < 0.9:          # no room under it: on top, the post a little longer
+                h_top = old_["top"] + n_b * (size + 0.08)
+                B.g.box("det_metal", (p[0], p[1], zg + old_["top"] - 0.05), (0.07, 0.07, h_top - old_["top"] + 0.05), uv_full=True)
+                old_["top"] = h_top
+            else:
+                old_["low"] = h_top - n_b * (size + 0.08)
+        B.notes["signs_on_a_shared_post"] = B.notes.get("signs_on_a_shared_post", 0) + 1
+    else:
+        zg = B.ground(float(p[0]), float(p[1]))
+        if post:
+            B.g.box("det_metal", (p[0], p[1], zg - 0.3), (0.07, 0.07, h_top + 0.3), uv_full=True)
+            reg.setdefault(key, []).append(dict(p=np.asarray(p, float).copy(), zg=zg, f=f, top=h_top,
+                                                low=h_top - len(faces) * (size + 0.08), back=None))
     r = np.array([-f[1], f[0]])
     c = np.asarray(p, float) + f * 0.05
     z = zg + h_top
@@ -360,6 +401,12 @@ def junction_lines(B, X, stop_nodes):
             if sig_nd and min(math.hypot(w["P"][end][0] - a_, w["P"][end][1] - b_) for a_, b_ in sig_nd) < 12.0:
                 continue                                   # at the lights: stop lines
             main = side.get((n, 0 if end == 0 else 1)) if w["prio"] >= 3 and w["w"] >= 4.4 else None
+            if main is not None and (w.get("dual") or S["ways"][main].get("dual") or (
+                    w.get("oneway") and w.get("name") and w.get("name") == S["ways"][main].get("name"))):
+                # v101: one carriageway of a divided road where it parts from (or joins) its own road is no side road:
+                # no give-way line across it (road 8's 2x2 start east of Ajka and at Herend)
+                B.notes["carriageway_split_no_line"] = B.notes.get("carriageway_split_no_line", 0) + 1
+                continue
             if main is not None:
                 _same_rank(B, X, n, end, main, stop_xy)
                 n_gw += 1
@@ -409,27 +456,75 @@ def junction_lines(B, X, stop_nodes):
 
 
 # ------------------------------------------------------------------ signalled junctions
-def _signal_head(B, p, z, face):
+def _disc(B, mat, c, n, r, sides=10):
+    """a flat round face at c looking along n (2-D unit vector), vertical"""
+    s1 = np.array([-n[1], n[0], 0.0])
+    s2 = np.array([0.0, 0.0, 1.0])
+    ang = np.linspace(0, 2 * math.pi, sides, endpoint=False)
+    V = [tuple(c)] + [tuple(np.asarray(c) + r * (math.cos(a) * s1 + math.sin(a) * s2)) for a in ang]
+    F = [[0, 1 + k, 1 + (k + 1) % sides] for k in range(sides)]        # (s1 x s2 = n: counter-clockwise seen from n)
+    B.g.add(mat, np.array(V, float), F, np.zeros((len(V), 2)))
+
+
+def _signal_head(B, p, z, face, lamps=("red", "amber", "green"), plate=True, lit="red"):
+    """a signal head with its bottom at z: dark housing, a black back plate (the big roads), round lamps with visors; only
+    the lamp `lit` shines"""
+    lamps = ["det_sig_" + k + ("" if k == lit else "_off") for k in lamps]
     f = np.asarray(face, float)
+    f = f / max(float(np.hypot(*f)), 1e-9)
     yaw = math.atan2(f[1], f[0]) + math.pi / 2
-    B.g.box("det_signback", (p[0], p[1], z), (0.34, 0.28, 1.0), yaw=yaw, uv_full=True)
-    for h, mat in ((0.78, "det_red_light"), (0.48, "det_lamp"), (0.18, "det_green_light")):
-        q = p + f * 0.15
-        B.g.box(mat, (q[0], q[1], z + h), (0.22, 0.03, 0.22), yaw=yaw, uv_full=True)
+    n = len(lamps)
+    hh = 0.32 * n + 0.06
+    B.g.box("det_signback", (p[0], p[1], z), (0.3, 0.24, hh), yaw=yaw, uv_full=True)
+    if plate:
+        q = np.asarray(p) - f * 0.13
+        B.g.box("det_signback", (q[0], q[1], z - 0.1), (0.56, 0.03, hh + 0.2), yaw=yaw, uv_full=True)
+    for k, mat in enumerate(lamps):
+        zc = z + hh - 0.19 - 0.32 * k
+        q = np.asarray(p) + f * 0.125
+        _disc(B, mat, (q[0], q[1], zc), f, 0.1)
+        v0, v1 = np.asarray(p) + f * 0.12, np.asarray(p) + f * 0.3
+        B.g.tube("det_signback", [(v0[0], v0[1], zc + 0.02), (v1[0], v1[1], zc + 0.06)], 0.12, sides=8)
+
+
+def _post_at(B, q, clear=0.6):
+    """a post's foot: off every road surface (loop, streets) and out of the houses; None where there is no room"""
+    if hasattr(B, "off_asphalt"):
+        q = np.array(B.off_asphalt(float(q[0]), float(q[1]), clear))
+    q = _off_net(B, q)
+    if q is not None and hasattr(B, "out_of_buildings"):
+        q_ = B.out_of_buildings(float(q[0]), float(q[1]))
+        q = None if q_ is None else np.array(q_, float)
+    return q
 
 
 def signals(B, X, nodes):
-    """every OSM signalled junction on the streets: per approach a stop line, a zebra between it and the junction,
-    a signal post on the right; main roads also a mast arm with a head over the lane"""
+    """every OSM signalled junction on the streets, per approach: a stop line, a zebra between it and the junction, a
+    signal post on the right just behind the stop line (its foot off the asphalt), on the wide and main roads a taller
+    post with a back plate and a second post on the left (island / far kerb); at both ends of the zebra a pedestrian signal looking
+    across. v101: one post per place (the mast pole was a second box in the first), round lamps with visors and back
+    plates, posts kept off every street's asphalt, nothing built twice where two approaches share a corner."""
     S = B.S
-    n_app = 0
+    n_app = n_post = n_ped = 0
     import junctions as JN
     if S.get("net") is None:
         S["signal_pts"] = [(float(a), float(b)) for a, b in nodes]
     apps = JN.signal_approaches(S)
+    posts = []
+
+    def free(q, r=1.6):
+        return all(math.hypot(q[0] - a, q[1] - b) > r for a, b in posts)
+    # v101: which way has green: at each junction the road of the highest rank (and the arm across from it), the others red
+    go = {}
+    for ap in apps:
+        k_ = tuple(np.round(ap["node"], 1))
+        pr = (S["ways"][ap["n"]]["prio"], S["ways"][ap["n"]]["w"])
+        if k_ not in go or pr > go[k_][0]:
+            go[k_] = (pr, ap["t_in"])
     for ap in apps:
         n, m, pm, t_in = ap["n"], ap["m"], ap["pm"], ap["t_in"]
         w = S["ways"][n]
+        lit = "green" if abs(float(np.dot(go[tuple(np.round(ap["node"], 1))][1], t_in))) > 0.75 else "red"
         right = np.array([t_in[1], -t_in[0]])
         half = w["w"] / 2
         z = X.zf(int(X.off[n]) + m)
@@ -438,24 +533,53 @@ def signals(B, X, nodes):
         while u + 0.5 <= half - 0.35:
             _bar(B, pm, t_in, 1.0, 5.0, u, u + 0.5, z)
             u += 1.0
-        post = pm + right * (half + 0.9) - t_in * 0.3
-        zg = B.ground(float(post[0]), float(post[1]))
-        B.g.box("det_metal", (post[0], post[1], zg - 0.3), (0.14, 0.14, 3.6), uv_full=True)
-        _signal_head(B, post, zg + 2.3, -t_in)
-        if w["prio"] >= 5:
-            # mast arm: pole 5.8 m, arm over the lane, head hanging above the lane centre
-            arm_end = pm + right * (half * 0.5)
-            B.g.box("det_metal", (post[0], post[1], zg - 0.3), (0.2, 0.2, 6.3), uv_full=True)
-            v = arm_end - post
-            L = float(np.linalg.norm(v))
-            if L > 0.5:
-                mid = (post + arm_end) / 2
-                B.g.box("det_metal", (mid[0], mid[1], zg + 5.7), (L, 0.12, 0.12),
-                        yaw=math.atan2(v[1], v[0]), uv_full=True)
-                _signal_head(B, arm_end, zg + 4.6, -t_in)
+        main = w["prio"] >= 5 or half >= 4.5
+        post = _post_at(B, pm + right * (half + 0.9) - t_in * 0.3)
+        if post is not None and free(post):
+            zg = B.ground(float(post[0]), float(post[1]))
+            posts.append((float(post[0]), float(post[1])))
+            n_post += 1
+            # Street View 2026: at Szabadsag ter (secondary roads) grey posts of about 4 m with the heads on top, on
+            # the corners and the islands; where road 8 meets Fo ut (primary, 3 lanes) 7 m poles with an arm over the
+            # lanes and a head over each lane, one more head on the pole
+            arm = w["cls"] in ("trunk", "primary", "trunk_link", "primary_link") or int(w.get("lanes") or 0) >= 3
+            if arm:
+                B.g.box("det_metal", (post[0], post[1], zg - 0.3), (0.22, 0.22, 7.3), uv_full=True)
+                arm_end = pm - right * (half * 0.55) if w.get("oneway") else pm + right * (half * 0.12)   # (over its own lanes)
+                v = arm_end - post
+                L = float(np.linalg.norm(v))
+                if L > 0.5:
+                    mid = (post + arm_end) / 2
+                    B.g.box("det_metal", (mid[0], mid[1], zg + 6.55), (L, 0.14, 0.14), yaw=math.atan2(v[1], v[0]), uv_full=True)
+                    for f in (0.45, 0.9):
+                        _signal_head(B, post + v * f, zg + 5.45, -t_in, lit=lit)
+            else:
+                B.g.box("det_metal", (post[0], post[1], zg - 0.3), (0.14, 0.14, 4.1 if main else 3.75), uv_full=True)
+            _signal_head(B, post, zg + (2.75 if main or arm else 2.35), -t_in, plate=main or arm, lit=lit)
+        if main:                                                            # the left post: on the island / far kerb
+            q = _post_at(B, pm - right * (half + 0.9) - t_in * 0.3) if w.get("oneway") else None
+            if q is not None and free(q):
+                zg = B.ground(float(q[0]), float(q[1]))
+                posts.append((float(q[0]), float(q[1])))
+                B.g.box("det_metal", (q[0], q[1], zg - 0.3), (0.13, 0.13, 3.75), uv_full=True)
+                _signal_head(B, q, zg + 2.35, -t_in, plate=True, lit=lit)
+                n_post += 1
+        for sd in (1.0, -1.0):                                              # pedestrian signals at the zebra ends
+            q = _post_at(B, pm + t_in * 3.0 + right * sd * (half + 0.7))
+            if q is None or not free(q, 1.2):
+                continue
+            zg = B.ground(float(q[0]), float(q[1]))
+            posts.append((float(q[0]), float(q[1])))
+            B.g.box("det_metal", (q[0], q[1], zg - 0.3), (0.1, 0.1, 2.75), uv_full=True)
+            _signal_head(B, q, zg + 1.75, -right * sd, lamps=("red", "green"), plate=False,
+                         lit="red" if lit == "green" else "green")
+            n_ped += 1
         n_app += 1
     B.notes["signal_junctions"] = len({ap["node"] for ap in apps})
     B.notes["signal_approaches"] = n_app
+    B.notes["signal_posts"] = n_post
+    B.notes["signal_pedestrian_heads"] = n_ped
+    B.signal_posts = posts
 
 
 # ------------------------------------------------------------------ roundabouts

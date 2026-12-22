@@ -115,6 +115,8 @@ def _split_side_paths(ways, near_loop, hw_loop):
     car = [w for w in ways if w["cls"] != "cycleway"]
     if not car or not any(w["cls"] == "cycleway" for w in ways):
         return ways, []
+    import bridges_auto as BA_
+    dks = [w for w in car if w.get("deck")]
     CP = np.vstack([w["P"] for w in car])
     CW = np.concatenate([np.full(len(w["P"]), w["w"] / 2) for w in car])
     G = {}
@@ -124,6 +126,9 @@ def _split_side_paths(ways, near_loop, hw_loop):
     for w in ways:
         if w["cls"] != "cycleway":
             keep.append(w)
+            continue
+        if any(BA_._segx(d["P"], w["P"]) for d in dks):
+            keep.append(w)                                 # (v101: under a road's bridge, not beside the road)
             continue
         gaps = np.full(len(w["P"]), 99.0)
         for j, q in enumerate(w["P"]):
@@ -192,7 +197,7 @@ def side_paths(B, S, near_loop, kerb=0.12, strip=0.6):
         N = np.c_[-T[:, 1], T[:, 0]]
         A_, B_ = Qs + N * hw, Qs - N * hw
         zg = np.array([max(B.ground(float(a[0]), float(a[1])), B.ground(float(b[0]), float(b[1]))) for a, b in zip(A_, B_)])
-        z = np.maximum(zs + kerb, zg + 0.03)
+        z = np.minimum(np.maximum(zs + kerb, zg + 0.03), zg + 0.2)      # (v101: not on a hump above the verge)
         # gaps where the path crosses a street or the loop road (the crossing is the road itself)
         on_road = (NET.field_at(S, Qs) < 0.3) | (np.array([B.nearest(float(a), float(b))[1] for a, b in Qs]) < B.hw + 0.3)
         keep = ~on_road
@@ -599,6 +604,10 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
             w, prio = RING_W * float(TC_.T.get("width_scale", 1.0)), RING_PRIO
         _, d = near_loop(P)
         on_loop = d < hw * 0.8                         # this piece IS the loop road
+        if int(e["id"]) in auto_ and on_loop.any() and on_loop.mean() < 0.5:
+            # v101: a bridge OVER the loop road (road 8 over 8313 past Marko, Veszprem's loop): the samples above the loop
+            # are not the loop - the way stays whole and becomes its deck (it was cut there: no deck, a level crossing)
+            on_loop = np.zeros(len(P), bool)
         far = d > reach
         if inside is not None:
             far &= ~inside(P)
@@ -1661,7 +1670,7 @@ def terrain_rows(S, near_loop, hw_loop, step=6.0, loop_z=None):
     Z = _z_fill(S, P_out, own=np.concatenate(O_out), C=np.vstack(C_out))
     if loop_z is not None:
         zl, de = loop_z(P_out)
-        wb = loop_w(de)
+        wb = own_level(S, P_out, Z, zl, de, loop_w(de))
         Z = Z * (1 - wb) + (np.asarray(zl) - 0.03) * wb
     return P_out, Z - D_out
 
@@ -1675,6 +1684,28 @@ def loop_w(de):
     ramp kinked the streets where it began: 0.3-0.4 g at 10 m from the loop)"""
     t = np.clip(1.0 - np.asarray(de, float) / LOOP_BLEND, 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
+
+
+def own_level(S, P, z, zl, de, w):
+    """v101: the loop's weight w at points P (street height z, loop height zl, de m from its edge) without the streets
+    that pass OVER the loop on a bridge (or under its own): within S["over_loop"] = [(x, y, r)] a point of a street more
+    than 2 m off the loop's height keeps the street's own (road 8 past Marko sank to 8313 at its bridge's end)"""
+    D = (S or {}).get("over_loop")
+    if not D:
+        return w
+    P = np.asarray(P, float).reshape(-1, 2)
+    z, zl, de, w = (np.array(np.broadcast_to(v, len(P)), float) for v in (z, zl, de, w))
+    sx, sy, sh = np.asarray(S["sx"], float), np.asarray(S["sy"], float), np.asarray(S["shw"], float)
+    for cx, cy, r in D:
+        k = np.nonzero((np.hypot(P[:, 0] - cx, P[:, 1] - cy) < r) & (np.abs(z - zl) > 2.0) & (w > 0))[0]
+        q = np.nonzero(np.hypot(sx - cx, sy - cy) < r + 20.0)[0]
+        if not len(k) or not len(q):
+            continue
+        for c0 in range(0, len(k), 4000):
+            kk = k[c0:c0 + 4000]
+            ds = (np.hypot(P[kk, 0][:, None] - sx[q][None], P[kk, 1][:, None] - sy[q][None]) - sh[q][None]).min(1)
+            w[kk[ds < np.maximum(de[kk], 0.0) + 0.3]] = 0.0          # (nearer the street than the loop: the street's)
+    return w
 
 
 def loop_at(B, Q):
@@ -1714,7 +1745,7 @@ def loop_blend(B, Q, z, under=False, flat=False):
     it. Otherwise (paint, furniture on the streets) the upper of the two. flat=True (the roundabouts' own surface):
     exactly the loop's height"""
     zl, de = loop_at(B, Q)
-    wb = loop_w(de)
+    wb = own_level(getattr(B, "S", None), Q, z, zl, de, loop_w(de))
     t_in = np.clip(-de / 0.5, 0.0, 1.0)
     if flat:
         tgt = zl
@@ -2275,6 +2306,12 @@ def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
             # (behind the footpath, not in its middle)
             po = 1.4 if not w.get("town") or net_ is None else 2.3 if w["cls"] in MARKED else 2.65
             q = P[k] + nrm[k] * side * (half + po)
+            if w.get("oneway") and hasattr(B, "in_median") and B.in_median(float(q[0]), float(q[1])):
+                side = -side                           # v101: not between two carriageways: on the outer verge
+                prev_pole = None
+                q = P[k] + nrm[k] * side * (half + po)
+                if B.in_median(float(q[0]), float(q[1])):
+                    continue
             if idx.edge_dist(q[0], q[1]) < min(0.8, po - 0.15) or near_loop(q[None])[1][0] < B.hw + 2.0:
                 continue
             if net_ is not None and NET_.field_at(S, q[None])[0] < min(0.8, po - 0.15):
@@ -2343,10 +2380,16 @@ def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
                 deg_[j_] += 1
                 n_join += 1
                 break
+        gone_ = set()
         for i_, (q, zg, nv, yaw, side) in enumerate(poles_):
             if deg_[i_] == 0:
                 n_drop += 1
                 continue
+            if hasattr(B, "wire_blocked") and (not B.post_room(float(q[0]), float(q[1]), 8.6) or B.wire_blocked([(q[0], q[1], zg + 7.0)])):   # (v101: under a bridge, on a road)
+                B.notes["poles_under_a_deck_dropped"] = B.notes.get("poles_under_a_deck_dropped", 0) + 1
+                gone_.add(int(i_))
+                continue
+            B.__dict__.setdefault("_lamps", []).append((float(q[0]), float(q[1])))
             B.g.box("det_concrete", (q[0], q[1], zg - 0.4), (0.24, 0.18, 9.0), yaw=yaw, tile=2.7)
             B.g.box("det_metal", (q[0], q[1], zg + 8.1), (0.08, 1.6, 0.08), yaw=yaw, uv_full=True)   # cross arm
             arm_end = q - nv * side * 1.3
@@ -2355,6 +2398,8 @@ def furniture(B, S, near_loop, lamp_every=38.0, walk=True):
             B.g.box("det_lamp", (arm_end[0], arm_end[1], zg + 6.45), (0.18, 0.45, 0.12), yaw=yaw, uv_full=True)
             n_pole += 1
         for a_, b_ in links_:
+            if int(a_) in gone_ or int(b_) in gone_:            # (v101: no wire to a pole that is not built)
+                continue
             n_span += _span(B, poles_[a_][:3], poles_[b_][:3])
     B.notes["street_poles"] = n_pole
     B.notes["street_pole_spans"] = n_span
@@ -2367,6 +2412,10 @@ def _span(B, a, b):
     """wires between two street poles: conductors at the cross arm's ends and middle (8.15 m), sagging 0.35 m, and
     the black low-voltage bundle at 7.2 m sagging 0.5 m"""
     (qa, za, na), (qb, zb, nb) = a, b
+    if hasattr(B, "wire_blocked") and B.wire_blocked([(*(qa * (1 - f) + qb * f), (za + 7.2) * (1 - f) + (zb + 7.2) * f - 2 * f * (1 - f))
+                                                      for f in np.linspace(0, 1, 41)]):
+        B.notes["wire_spans_under_a_deck_dropped"] = B.notes.get("wire_spans_under_a_deck_dropped", 0) + 1
+        return 0                                       # (v101: not strung through the loop's own bridge)
     for off, h, sag, r in ((-0.6, 8.15, 0.35, 0.011), (0.0, 8.2, 0.35, 0.011), (0.6, 8.15, 0.35, 0.011), (0.12, 7.2, 0.5, 0.02)):
         pa = qa + na * off
         pb = qb + nb * off
@@ -2429,10 +2478,45 @@ def medians(S, max_gap=32.0):
     return out
 
 
+def dual_medians(S, step=2.0):
+    """v101: the median strips along the dual.json axes (cache_shared/dual.json) wherever a dual street of this map runs
+    beside them: [(n, 3) x, y, gap m]. medians() pairs two one-way streets only; where the loop road is the other side
+    (Veszprem: the loop on road 8's south carriageway east of Marko) the junction curves of the road network paved the
+    3 m median and the axis guardrail stood on asphalt. Cached in S."""
+    if "dual_medians" in S:
+        return S["dual_medians"]
+    out = []
+    A = [np.asarray(w["P"], float) for w in S["ways"] if w.get("dual") and len(w["P"])]
+    if A:
+        import dual as DU
+        A = np.vstack(A)
+        for c in DU.corridors():
+            s = np.arange(0.0, c["L"][-1], step)
+            C = DU._pos(c, s, np.zeros(len(s)))
+            g = np.interp(s, c["L"], c["sep"]) - DU.W
+            k = (g > 0.8) & (DU._ease(c, s) > 0.99)
+            k &= ((C[:, 0] > A[:, 0].min() - 30) & (C[:, 0] < A[:, 0].max() + 30) & (C[:, 1] > A[:, 1].min() - 30) &
+                  (C[:, 1] < A[:, 1].max() + 30))
+            for i in np.nonzero(k)[0]:                     # beside a dual street of this map
+                k[i] = bool((np.hypot(A[:, 0] - C[i, 0], A[:, 1] - C[i, 1]) < 12.0).any())
+            if k.any():
+                out.append(np.c_[C[k], g[k]])
+    S["dual_medians"] = out
+    return out
+
+
 def in_median(S, Q, margin=0.3):
     """points (n, 2) inside a dual carriageway's median strip"""
     Q = np.asarray(Q, float).reshape(-1, 2)
     res = np.zeros(len(Q), bool)
+    for D in dual_medians(S):                              # v101: also where the loop road is the other side
+        x0, y0 = D[:, :2].min(0) - 10
+        x1, y1 = D[:, :2].max(0) + 10
+        for i in np.nonzero((Q[:, 0] > x0) & (Q[:, 0] < x1) & (Q[:, 1] > y0) & (Q[:, 1] < y1))[0]:
+            d = np.hypot(D[:, 0] - Q[i, 0], D[:, 1] - Q[i, 1])
+            k = int(np.argmin(d))
+            if d[k] < D[k, 2] / 2 + margin:
+                res[i] = True
     for M, g in medians(S):
         x0, y0 = M.min(0) - 20
         x1, y1 = M.max(0) + 20

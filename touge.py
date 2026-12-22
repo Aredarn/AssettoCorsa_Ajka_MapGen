@@ -657,6 +657,8 @@ def dress(B, S):
                 if rail[q] or not free[q] or gravel_ or not dr_.get("delineators", True):
                     continue
                 p = C[q] + nrm[q] * sd * (half + 0.9)
+                if hasattr(B, "over_road") and B.over_road(float(p[0]), float(p[1])):
+                    continue
                 g.box("det_delineator", (p[0], p[1], B.ground(*p) - 0.1), (0.06, 0.12, 1.1), yaw=math.atan2(tg[q, 1], tg[q, 0]), uv_full=True)
                 n_del += 1
         # chevrons along the outside of every bend tighter than 48 m (not on the gravel forest roads: the survey v82)

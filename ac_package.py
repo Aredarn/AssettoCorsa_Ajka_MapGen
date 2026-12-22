@@ -36,7 +36,9 @@ def material_table(sprite_keys):
         "road_asphalt": ("ksPerPixelNM", "road_diff", "road_nrm", K.NM_PROPS(0.30, 0.30, 0.10, 20.0), False),
         "terrain_grass": ("ksPerPixelNM", "grass_diff", "grass_nrm", K.NM_PROPS(0.26, 0.22, 0.02, 10.0), False),
         # forest floor in the shade of the crowns (the driver: "the sun shines too much into the deep woods")
-        "terrain_forest": ("ksPerPixelNM", "forest_diff", "forest_nrm", K.NM_PROPS(0.15, 0.11, 0.0, 10.0), False),
+        # v101: 0.15 / 0.11 looked black from the air and at the field edges (the driver's screenshot): as light as the
+        # canopy material (the texture itself is ~60 % as bright as the grass; the crowns' shadows darken it further)
+        "terrain_forest": ("ksPerPixelNM", "forest_diff", "forest_nrm", K.NM_PROPS(0.24, 0.18, 0.0, 10.0), False),
         "terrain_rock": ("ksPerPixelNM", "rock_diff", "rock_nrm", K.NM_PROPS(0.26, 0.22, 0.05, 20.0), False),
         "terrain_canopy": ("ksPerPixelNM", "canopy_diff", "canopy_nrm", K.NM_PROPS(0.24, 0.18, 0.0, 10.0), False),
         "tree_collision": ("ksPerPixel", "invisible", None, K.PERPIXEL_PROPS(0.5, 0.5), False),
@@ -56,7 +58,7 @@ def _png_for(stem, tex_dir):
 SMALL = ("det_sg_", "det_sign", "det_delineator", "det_door", "det_iron", "det_pothole", "det_patch", "det_shop", "det_adboard",
          "det_priority", "det_chevron", "det_warn", "det_limit", "det_busstop", "det_fence_picket", "det_xing", "det_andrew", "det_fs",
          "det_mud", "det_mly")
-MID = ("det_bld", "det_window", "det_wire", "det_fence", "det_paint", "det_kerb", "det_edge", "det_car", "det_lamp", "det_socle", "det_rail",
+MID = ("det_bld", "det_window", "det_wire", "det_fence", "det_paint", "det_kerb", "det_edge", "det_car", "det_lamp", "det_sig", "det_socle", "det_rail",
        "det_glass", "crop_", "det_paver", "det_gravel", "det_track", "det_rs")
 
 

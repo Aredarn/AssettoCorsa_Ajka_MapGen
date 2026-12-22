@@ -22,6 +22,7 @@ CLEAR_ROAD = 5.0       # m free under the girders over a road ...
 CLEAR_RAIL = 6.1       # ... over an electrified line
 CLEAR_RAIL0 = 5.2      # ... over a line without wires
 THICK = 1.15           # m, asphalt to the girders' underside
+RING_GRADE = 0.05      # from a deck down to a roundabout right behind it
 SINK = 2.5             # m a lane under a bridge may dip
 REACH = 270.0          # m of approach on either side that may be lifted
 LAM = 8.0e4            # stiffness of the profile (4-5 % ramps for a 5 m lift)
@@ -71,7 +72,8 @@ def specs(elements, log=print):
         seen.add(e["id"])
         hw, rw, wa = t.get("highway"), t.get("railway"), t.get("waterway")
         drive = hw in ST.CLASS and not (hw == "service" and t.get("service") in ST.SERVICE_NO) and t.get("area") != "yes"
-        if not (drive or rw in ("rail", "disused") or wa in ("river", "stream", "canal")):
+        cyc = hw == "cycleway" or (hw == "path" and t.get("bicycle") == "designated")   # (v101: the network's cycle paths)
+        if not (drive or cyc or rw in ("rail", "disused") or wa in ("river", "stream", "canal")):
             continue
         P = np.array([(p["lon"] * 75600.0, p["lat"] * 111200.0) for p in g])
         it = (e["id"], t, P, P.min(0), P.max(0))
@@ -93,8 +95,10 @@ def specs(elements, log=print):
             if id2 == wid or _layer(t2) >= _layer(t):
                 continue
             if _segx(P, Q):
-                kinds.add("road" if t2.get("highway") else "rail" if t2.get("railway") else "water")
-        if kinds & {"road", "rail"} or ("water" in kinds and L >= LONG):
+                kinds.add(("path" if t2.get("highway") in ("cycleway", "path") else "road") if t2.get("highway") else
+                          "rail" if t2.get("railway") else "water")
+        # (v101: over a cycle path too - Veszprem's ring, road 8 over the Sed and the cycle path beside it)
+        if kinds & {"road", "rail", "path"} or ("water" in kinds and L >= LONG):
             out[int(wid)] = dict(auto=True, over=sorted(kinds))
     return out
 
@@ -191,6 +195,40 @@ def cuts(S):
     return out
 
 
+def ends(S):
+    """every deck end as (end point, direction into the deck, half width of the asphalt there, height)"""
+    out = []
+    for d in S.get("decks") or ():
+        if d.get("z") is None:
+            continue
+        P = np.asarray(d["P"], float)
+        for p, q, z in ((P[0], P[1], d["z"][0]), (P[-1], P[-2], d["z"][-1])):
+            r = np.hypot(S["sx"] - p[0], S["sy"] - p[1])
+            j = int(np.argmin(r))
+            h = max(d["w"] / 2, float(S["shw"][j]) if r[j] < 3.0 else 0.0)
+            out.append((p, (q - p) / max(float(np.hypot(*(q - p))), 1e-9), h, float(z)))
+    return out
+
+
+def past_end(S, Q, zf):
+    """v101: which of the points Q lie on a deck or beside its end, at the deck's own height (zf(points) = the height of what
+    would be drawn there). The pavement band and the kerb run round a street's outline, and at a deck the outline is
+    the street's square end: they lay right across the carriageway (road 8 and road 73 on Veszprem's ring)"""
+    Q = np.asarray(Q, float).reshape(-1, 2)
+    e, zd, _ = deck_dist(S, Q)
+    hit, z = e < EDGE + 0.2, np.where(e < EDGE + 0.2, zd, 0.0)
+    for p, u, h, ze in ends(S):
+        v = Q - p
+        a, o = v @ u, np.abs(v[:, 0] * -u[1] + v[:, 1] * u[0])
+        k = (a > -0.2) & (a < h + 6.0) & (o < h + 3.2) & ~hit
+        hit |= k
+        z[k] = ze
+    i = np.nonzero(hit)[0]
+    if len(i):
+        hit[i] = np.abs(np.asarray(zf(Q[i])) - z[i]) < 2.5          # (not what belongs to the road under the deck)
+    return hit
+
+
 # --------------------------------------------------------------------------------------------- heights
 def _links(S):
     """pieces ("w", n) / ("d", k) with their polylines, and their ends"""
@@ -272,7 +310,38 @@ def _profile(s, z0, w, req, ds=3.0):
     return np.interp(s, g, z)
 
 
-def pins(S, mask, z, rail=None, near_loop=None, hw=4.0, log=print):
+def under_loop(Pd, sd, loop, hw):
+    """where the loop road runs under a deck line Pd (arc sd): [(arc, loop height, half length along the deck)]"""
+    LP, LZ = np.asarray(loop[0], float), np.asarray(loop[1], float)
+    d0, d1 = Pd.min(0) - 30.0, Pd.max(0) + 30.0
+    idx = np.nonzero(((LP > d0) & (LP < d1)).all(1))[0]
+    out = []
+    if len(idx) < 2:
+        return out
+    for run in np.split(idx, np.nonzero(np.diff(idx) > 1)[0] + 1):
+        if len(run) < 2:
+            continue
+        Q, ZQ = LP[run], LZ[run]
+        for i, t, j, u in _segx(Pd, Q, -1e-6):
+            v1, v2 = Pd[i + 1] - Pd[i], Q[j + 1] - Q[j]
+            sn = abs(v1[0] * v2[1] - v1[1] * v2[0]) / max(np.hypot(*v1) * np.hypot(*v2), 1e-9)
+            out.append((sd[i] + t * (sd[i + 1] - sd[i]), ZQ[j] * (1 - u) + ZQ[j + 1] * u, min((hw + 1.0) / max(sn, 0.3), 14.0)))
+    return out
+
+
+def over_loop(S, lx, ly, extra):
+    """v101: [(x, y, radius)] round every deck of the streets that crosses the loop road; radius = half the deck + extra"""
+    LP, out = np.c_[np.asarray(lx, float), np.asarray(ly, float)], []
+    for d in S.get("decks") or ():
+        Pk = np.asarray(d["P"], float)
+        Lk = _arc(Pk)
+        for sc, _, _ in under_loop(Pk, Lk, (LP, np.zeros(len(LP))), 4.0):
+            out.append((float(np.interp(sc, Lk, Pk[:, 0])), float(np.interp(sc, Lk, Pk[:, 1])),
+                        max(sc, float(Lk[-1]) - sc) + extra))
+    return out
+
+
+def pins(S, mask, z, rail=None, near_loop=None, hw=4.0, log=print, loop=None):
     """height pins (mask, z over all street samples) for the approaches of the automatic decks; sets d["z"]"""
     ways, decks = S["ways"], S.get("decks") or ()
     if os.environ.get("BRIDGE_DUMP"):                  # the inputs, for tuning offline
@@ -300,10 +369,10 @@ def pins(S, mask, z, rail=None, near_loop=None, hw=4.0, log=print):
         t_ = ways[n].get("term") or (False, False)
         return (L_[q] if t_[0] else 1e9, L_[-1] - L_[q] if t_[1] else 1e9)
 
-    def samples(seq):
+    def samples(seq, pc=None):
         pts, ref = [], []
         for j, rv in seq:
-            kind, n, P = pcs[j]
+            kind, n, P = (pc or pcs)[j]
             ii = np.arange(len(P))[::-1] if rv else np.arange(len(P))
             pts.append(P[ii])
             ref += [(kind, n, int(q)) for q in ii]
@@ -366,12 +435,61 @@ def pins(S, mask, z, rail=None, near_loop=None, hw=4.0, log=print):
             c0 - s_[0], s_[-1] - c1, dz.min(), dz.max(), 100 * gr.max(), why.get(a, "-"), why.get(b, "-"),
             "; crossing close by: " + ", ".join(sorted(set(near_stop))) if near_stop else "")
 
+    def ring_up(P, ref, s, req, c0, c1):
+        """v101: a roundabout right behind a deck (road 73 over Veszprem's ring road: 24 m from it, 19 % down to it): the
+        elevation data has the cutting there. Its side at the bridge comes up until RING_GRADE does, tilted about its far
+        side, so the other arms keep their heights; it is pinned to that plane."""
+        for e, gap in ((0, c0 - s[0]), (-1, s[-1] - c1)):
+            if gap > 80.0 or ref[e][0] != "w" or not req:
+                continue
+            p, g0 = P[e], off[ref[e][1]] + ref[e][2]
+            up = max(zq - RING_GRADE * max((a - s[0]) if e == 0 else (s[-1] - b), 0.0) for a, b, zq, sg in req if sg > 0) - zb[g0] \
+                if any(q[3] > 0 for q in req) else 0.0
+            rg = [n for n, w in enumerate(ways) if w.get("ring")]
+            grp = [n for n in rg if np.hypot(*(np.asarray(ways[n]["P"]) - p).T).min() < 3.0]
+            if up < 0.3 or not grp:
+                continue
+            for _ in range(8):                         # the ring's other pieces, end to end
+                pe = np.array([ways[n]["P"][q] for n in grp for q in (0, -1)])
+                more = [n for n in rg if n not in grp and
+                        min(np.hypot(*(pe - ways[n]["P"][q]).T).min() for q in (0, -1)) < 2.0]
+                if not more:
+                    break
+                grp += more
+            ix = np.concatenate([np.arange(off[n], off[n + 1]) for n in grp])
+            if mask[ix].any() or any(np.hypot(*(np.asarray(rb["c"]) - p)) < rb["r_out"] + 8.0 for rb in S.get("rbs") or ()):
+                log("bridge: the roundabout %.0f m behind it keeps its height (%.1f m short of a gentle approach)" % (gap, up))
+                continue
+            up = min(up, 6.0)
+            X = np.c_[S["sx"][ix], S["sy"][ix]] - p
+            ab = np.linalg.lstsq(np.c_[X, np.ones(len(ix))], zb[ix], rcond=None)[0][:2]
+            ab *= min(1.0, 0.06 / max(float(np.hypot(*ab)), 1e-9))
+            far = float((X @ ab).max())
+            ab *= max(0.0, 1.0 - up / far) if far > 0.1 else 1.0
+            zn = zb[g0] + up + X @ ab
+            log("bridge: the roundabout %.0f m behind it comes up %.1f m at the bridge, %+.1f m at its far side" % (
+                gap, up, float((zn - zb[ix])[np.argmax(np.hypot(*X.T))])))
+            z[ix] = zb[ix] = zn
+            mask[ix] = True
+            for q, rf in enumerate(ref):               # the street between them with it
+                if rf[0] == "w" and ((s[q] <= c0) if e == 0 else (s[q] >= c1)):
+                    zb[off[rf[1]] + rf[2]] += up
+
+    if loop is not None:                               # v101: where a street passes over the loop (streets.own_level)
+        S.setdefault("over_loop", []).extend(over_loop(S, loop[0][:, 0], loop[0][:, 1], 45.0))
     for k, d in enumerate(decks):
         if not d.get("auto") or k in done:
             continue
         if d.get("z_fixed") is not None:               # a deck of a dual carriageway: on that road's own height line
             zd[k] = {q: float(v) for q, v in enumerate(d["z_fixed"])}
             done.add(k)
+            if loop is not None:                       # (v101: said if the loop road under it has too little room)
+                Pk = np.asarray(d["P"], float)
+                Lk = _arc(Pk)
+                for sc, zu, h in under_loop(Pk, Lk, loop, hw):
+                    zz = float(np.interp(sc, Lk, d["z_fixed"]))
+                    log("bridge %s (dual) over the loop road: %.2f m over it (a deck needs %.2f; cache_shared/dual_clear.json)" % (
+                        d["ids"], zz - zu, CLEAR_ROAD + THICK))
             continue
         seq = _line(pcs, E, ixd[k], REACH)
         P, ref, s = samples(seq)
@@ -395,6 +513,11 @@ def pins(S, mask, z, rail=None, near_loop=None, hw=4.0, log=print):
                     sn = abs(v1[0] * v2[1] - v1[1] * v2[0]) / max(np.hypot(*v1) * np.hypot(*v2), 1e-9)
                     h = min(w["w"] / 2 / max(sn, 0.3), 12.0)
                     cl = 3.2 if w["cls"] == "cycleway" else CLEAR_ROAD
+                    if w["cls"] == "cycleway" and "path" in (decks[kd].get("over") or ()) and \
+                            not {"road", "rail"} & set(decks[kd]["over"]):
+                        sink.append((n, j, u, kd, i, t, cl))       # v101: the path goes down under the road, the road stays
+                        txt.append("cycleway way %s at %.1f m" % (w["id"], zu))
+                        continue
                     if w["cls"] in ("residential", "service", "unclassified", "living_street", "pedestrian"):
                         zu -= SINK                     # a lane under a main road gives way: it dips as much as that
                         sink.append((n, j, u, kd, i, t, cl))
@@ -409,19 +532,34 @@ def pins(S, mask, z, rail=None, near_loop=None, hw=4.0, log=print):
                     zu = t_["z"][j] * (1 - u) + t_["z"][j + 1] * u
                     req.append((sc - 2.5, sc + 2.5, zu + (CLEAR_RAIL if t_.get("electrified") else CLEAR_RAIL0) + THICK, 1.0))
                     txt.append("rail at %.1f m" % zu)
+        # v101: the loop road under a deck (loop = (its centre line (n, 2), its heights)): the deck clears it
+        if loop is not None:
+            for kd in ks:
+                ii = np.array([q for q, r in enumerate(ref) if r[0] == "d" and r[1] == kd])
+                for sc, zu, h in under_loop(P[ii], s[ii], loop, hw):
+                    req.append((sc - h, sc + h, zu + CLEAR_ROAD + THICK, 1.0))
+                    txt.append("the loop road at %.1f m" % zu)
+        ring_up(P, ref, s, req, min(cs), max(cs))
         msg = solve_line(P, ref, s, req, (min(cs), max(cs)))
         log("bridge %s over %s: %s" % ([decks[q]["ids"] for q in ks], txt or "a valley", msg))
         for n, j, u, kd, i, t, cl in sink:
             zk = zd.get(kd, {})
-            if i not in zk or i + 1 not in zk or n not in ixw or mask[off[n] + j]:
+            pc_, E_, ix_ = pcs, E, ixw
+            if ways[n]["cls"] == "cycleway":
+                pc_ = [("w", m, np.asarray(w_["P"], float)) for m, w_ in enumerate(ways) if w_["cls"] == "cycleway" and len(w_["P"]) >= 2]
+                E_ = np.array([p for q in pc_ for p in (q[2][0], q[2][-1])])
+                ix_ = {q[1]: q_ for q_, q in enumerate(pc_)}
+            if i not in zk or i + 1 not in zk or n not in ix_ or mask[off[n] + j]:
                 continue
             zt = zk[i] * (1 - t) + zk[i + 1] * t - THICK - cl
             zw = zb[off[n] + j] * (1 - u) + zb[off[n] + j + 1] * u
             if zw > zt + 0.05:
-                P2, r2, s2 = samples(_line(pcs, E, ixw[n], 120.0))
+                P2, r2, s2 = samples(_line(pc_, E_, ix_[n], 120.0), pc_)
                 q = [k_ for k_, r in enumerate(r2) if r == ("w", n, j)][0]
                 m2 = solve_line(P2, r2, s2, [(s2[q] - 6.0, s2[q] + 6.0, zt, -1.0)], (s2[q] - 6.0, s2[q] + 6.0))
                 log("   %s %s dips %.1f m under it: %s" % (ways[n]["cls"], ways[n]["id"], zw - zt, m2))
+            if ways[n]["cls"] == "cycleway" and not {"road", "rail"} & set(decks[kd].get("over") or ()):
+                decks[kd]["floor"] = min(zt, zw)           # (clamp_terrain: the ground under the deck down to it)
     for k, d in enumerate(decks):
         if k in zd and d.get("auto"):
             L = _arc(np.asarray(d["P"], float))
@@ -590,6 +728,24 @@ def clamp_terrain(S, pts, zp, log=print):
     e, zd, se = deck_dist(S, pts)
     hit = (e < EDGE + 1.0) & (se > 2.6) & (zp > zd - THICK - 0.5)
     zp = np.where(hit, zd - THICK - 0.5, zp)
+    for d in dk:                                       # v101: over a path / stream: open under it, 1:1.5 slopes at its ends
+        if d.get("floor") is None:
+            continue
+        P = np.asarray(d["P"], float)
+        near = ((pts > P.min(0) - 12) & (pts < P.max(0) + 12)).all(1)
+        L = _arc(P)
+        u = (P[-1] - P[0]) / max(float(np.hypot(*(P[-1] - P[0]))), 1e-9)
+        a = (pts - P[0]) @ u
+        o = np.abs((pts - P[0]) @ np.array([-u[1], u[0]])) - d["w"] / 2
+        e2 = np.minimum(a, L[-1] - a)
+        zf = np.maximum(d["floor"] - 0.1, float(np.min(d["z"])) - THICK - 0.5 - np.maximum(e2 - 1.0, 0.0) / 1.5)
+        k = near & (e2 > 0.6) & (o < 7.0) & (zp > zf)
+        cy = np.nonzero(np.array([w_["cls"] == "cycleway" for w_ in S["ways"]])[np.asarray(S["swid"], int)])[0]
+        for q in np.nonzero(k)[0] if len(cy) else ():      # (not the path's own rows: its edges would hang in the air)
+            if np.hypot(S["sx"][cy] - pts[q, 0], S["sy"][cy] - pts[q, 1]).min() < 4.0:
+                k[q] = False
+        zp = np.where(k, zf, zp)
+        log("bridge %s: the ground under it opened down to %.1f m (%d points)" % (d["ids"], d["floor"], int(k.sum())))
     log("bridges: %d terrain points added under the decks, %d pressed below them" % (sum(map(len, new)), int(hit.sum())))
     return pts, zp
 
@@ -645,7 +801,8 @@ def _strip(g, mat, A, B, za, zb, s, group="vis", tile=3.0, world=None, up=False)
         F[nz < 0] = F[nz < 0][:, [0, 2, 1]]
         g.add(mat, V, F, UV, group)
     else:
-        g.add(mat, V, np.vstack([F, F[:, [0, 2, 1]]]), UV, group)
+        # (each side its own corners: shared ones had the two sides' normals cancel out - dark and light saw teeth on girders)
+        g.add(mat, np.vstack([V, V]), np.vstack([F, F[:, [0, 2, 1]] + len(V)]), np.vstack([UV, UV]), group)
 
 
 def _rail_w(g, P, out, zs):
@@ -695,6 +852,168 @@ def _paint(g, C, N, zs, s, lat, wid, dash=None):
         g.add("det_paint", V, F, UV, "vis")
 
 
+def loop_decks(B, S, log=print):
+    """v101: the loop's own bridge spans (it crosses itself on a bridge, build_track.loop_self_bridges): the road is the
+    loop's own ribbon; here the kerbs, edge beams, guardrails (collide), railings, the soffit, piers clear of the road
+    under it, and the abutments"""
+    import roadnet as NET
+    g = B.g
+    base = float(B.c.get("base", 0.0))
+    n = 0
+    hwa = np.asarray(B.hwv if B.hwv is not None else np.full(B.N, B.hw), float)
+    for d in S.get("loop_decks") or ():
+        idx = np.asarray(d["span"], int)
+        if len(idx) < 2:
+            continue
+        C = np.c_[np.asarray(B.cx)[idx], np.asarray(B.cy)[idx]]
+        zs = np.asarray(B.cz, float)[idx]
+        hw = hwa[idx] + float(d.get("edge", 0.0)) + 0.05
+        T = np.c_[np.asarray(B.tx)[idx], np.asarray(B.ty)[idx]]
+        N = np.c_[np.asarray(B.nx)[idx], np.asarray(B.ny)[idx]]
+        s = _arc(C)
+        lw = np.asarray(d.get("low", ()), int)
+        LP = np.c_[np.asarray(B.cx)[lw], np.asarray(B.cy)[lw]] if len(lw) else np.zeros((0, 2))
+        LH = hwa[lw] + float(d.get("edge", 0.0)) + 1.0 if len(lw) else np.zeros(0)
+
+        def free_of_low(p):
+            return float((np.hypot(*(LP - p).T) - LH).min()) if len(LP) else 99.0
+        def joined(p, z):
+            """v101: a slip road's asphalt lies here at the deck's height (it joins while the loop is still on the deck, Burger
+            King): no kerb, rail or wing wall across its lane"""
+            p = np.asarray(p, float).reshape(-1, 2)
+            if not S.get("net"):
+                return np.zeros(len(p), bool)
+            k_ = NET.field_at(S, p) < 0.25
+            if k_.any():
+                q_ = np.nonzero(k_)[0]
+                k_[q_] = np.abs(np.asarray(NET.surface(S, p[q_])) - base - np.asarray(z, float).reshape(-1)[q_]) < 1.2
+            return k_
+
+        def side_runs(sg):
+            sh = joined(C + N * (sg * (hw + 0.45))[:, None], zs) | joined(C + N * (sg * (hw + 0.1))[:, None], zs)
+            sh = sh | np.r_[sh[1:], False] | np.r_[False, sh[:-1]] if sh.any() else sh
+            q = 0
+            while q < len(sh):
+                if sh[q]:
+                    q += 1
+                    continue
+                e = q
+                while e + 1 < len(sh) and not sh[e + 1]:
+                    e += 1
+                if e > q:
+                    yield slice(q, e + 1)
+                q = e + 1
+        full = (C, N, hw, zs, s)
+        for sg, run in [(sg_, r_) for sg_ in (1.0, -1.0) for r_ in list(side_runs(sg_))]:
+            C, N, hw, zs, s = (v_[run] for v_ in full)
+
+            def at(o):
+                return C + N * (sg * (hw + o))[:, None]
+            e1 = at(EDGE)
+            _strip(g, "det_concrete", at(0.0), at(0.02), zs - 0.05, zs + 0.12, s)                  # kerb
+            _strip(g, "det_concrete", at(0.02), e1, zs + 0.12, zs + 0.12, s, "phys", up=True)  # edge beam top
+            _strip(g, "det_concrete", e1, e1, zs + 0.12, zs - 0.48, s)                        # its face
+            _strip(g, "det_concrete", e1, at(-0.15), zs - 0.48, zs - 0.48, s)                 # soffit of the overhang
+            _strip(g, "det_concrete", at(-0.15), at(-0.15), zs - 0.48, zs - THICK, s)         # outer girder
+            _rail_w(g, at(0.32), N * sg, zs + 0.1)
+            rp = at(EDGE - 0.12)                                                              # railing
+            for h in (1.12, 0.75, 0.42):
+                g.tube("det_metal", np.c_[rp, zs + 0.1 + h], 0.028, sides=4)
+            for q in range(len(s)):
+                g.box("det_metal", (rp[q][0], rp[q][1], zs[q] + 0.1), (0.05, 0.05, 1.12), uv_full=True)
+        C, N, hw, zs, s = full
+        # (seen from below only: one face, its normal down)
+        a_, b_ = C + N * (hw - 0.15)[:, None], C - N * (hw - 0.15)[:, None]
+        V_ = np.vstack([np.c_[a_, zs - THICK], np.c_[b_, zs - THICK]])
+        q_, m_ = np.arange(len(s) - 1), len(s)
+        F_ = np.vstack([np.c_[q_, q_ + 1, q_ + 1 + m_], np.c_[q_, q_ + 1 + m_, q_ + m_]])
+        up_ = np.cross(V_[F_[:, 1]] - V_[F_[:, 0]], V_[F_[:, 2]] - V_[F_[:, 0]])[:, 2] > 0
+        F_[up_] = F_[up_][:, [0, 2, 1]]
+        g.add("det_concrete", V_, F_, V_[:, :2] / 3.0, "vis")
+        for k, sg in ((0, -1.0), (-1, 1.0)):                    # abutments: across under each end, wing walls back
+            t, nn = T[k], N[k]
+            W = 2 * (hw[k] + EDGE)
+            pr = [C[k] + nn * (W / 2) * a - t * sg * 1.2 for a in (-1, -0.5, 0, 0.5, 1)]
+            zg = min(B.ground(float(p[0]), float(p[1])) for p in pr) - 1.0
+            yaw = math.atan2(t[1], t[0])
+            top = zs[k] - THICK + 0.02
+            c = C[k] - t * sg * 0.2
+            if top > zg + 0.2:
+                g.box("det_concrete", (c[0], c[1], zg), (0.9, W, top - zg), yaw=yaw, tile=3.0, group="phys")
+            for a in (-1, 1):
+                q = C[k] + nn * a * (hw[k] + EDGE - 0.15) + t * sg * 2.6
+                zq = min(B.ground(float(p[0]), float(p[1])) for p in (q + nn * a, C[k] + nn * a * (W / 2 + 0.6))) - 1.2
+                zq = min(zq, zs[k] - 2.0)
+                low = joined([q + t * sg * m_ for m_ in (-2.5, 0.0, 2.5)], np.full(3, zs[k])).any()
+                g.box("det_concrete", (q[0], q[1], zq), (5.6, 0.35, zs[k] + (-0.3 if low else 0.1) - zq), yaw=yaw, tile=3.0, group="phys")
+        # piers: every ~22 m, moved up to 40 % of a span so none stands on the road under it
+        Ld = s[-1]
+        nsp = max(1, int(math.ceil(Ld / 22.0)))
+        n_p = 0
+        for q in range(1, nsp):
+            s0, sp = Ld * q / nsp, Ld / nsp
+            best = None
+            for ds in np.arange(-0.4, 0.41, 0.05) * sp:
+                k = int(np.argmin(np.abs(s - s0 - ds)))
+                c = C[k]
+                free = min(free_of_low(c + N[k] * o) for o in (-hw[k] * 0.7, 0, hw[k] * 0.7))
+                zu = zs[k] - THICK - B.ground(float(c[0]), float(c[1]))
+                sc = min(free, 3.0) - abs(ds) / sp
+                if free > 0.8 and zu > 2.0 and (best is None or sc > best[0]):
+                    best = (sc, c, k)
+            if best is None:
+                continue
+            _, c, k = best
+            top = zs[k] - THICK
+            yaw = math.atan2(T[k][1], T[k][0])
+            g.box("det_concrete", (c[0], c[1], top - 0.75), (1.1, 2 * hw[k] - 0.5, 0.77), yaw=yaw, tile=3.0, group="phys",
+                  bottom=True)
+            for o in ((-0.6, 0.6) if hw[k] < 5.2 else (-0.68, 0.0, 0.68)):
+                p = c + N[k] * hw[k] * o
+                zg = B.ground(float(p[0]), float(p[1])) - 0.8
+                g.box("det_concrete", (p[0], p[1], zg), (0.8, 0.8, top - 0.7 - zg), yaw=yaw, tile=3.0, group="phys")
+            n_p += 1
+        n += 1
+        zl = float(np.asarray(B.cz, float)[lw].min()) if len(lw) else float("nan")
+        log("loop deck at (%.0f, %.0f): %.0f m, deck %.1f - %.1f m, %d piers; the road under it %.1f m at the lowest" % (
+            d["at"][0], d["at"][1], s[-1], zs.min(), zs.max(), n_p, zl))
+    B.notes["loop_decks"] = n
+    return n
+
+
+def _twin(S, d, C, N, zs, hw, sg, base):
+    """v101: how wide the kerb strip can be on side sg of deck d, and how much narrower its asphalt: a second deck close beside
+    it at the same height (the two carriageways of road 8, of Veszprem's ring) had its kerb, rails and wing walls
+    standing on this one's lane. -> (strip width per sample, the asphalt's loss per sample)"""
+    eo, cut = np.full(len(C), EDGE), np.zeros(len(C))
+    for o in S.get("decks") or ():
+        if o is d or o.get("z") is None:
+            continue
+        P, zo = np.asarray(o["P"], float), np.asarray(o["z"], float)
+        if np.hypot(*(P.mean(0) - C.mean(0))) > 400.0:
+            continue
+        for k in range(len(C)):
+            best = None
+            for j in range(len(P) - 1):
+                u = P[j + 1] - P[j]
+                t = float(np.clip((C[k] - P[j]) @ u / max(float(u @ u), 1e-9), 0, 1))
+                q = P[j] + t * u
+                r = float(np.hypot(*(q - C[k])))
+                if best is None or r < best[0]:
+                    best = (r, q, zo[j] + (zo[j + 1] - zo[j]) * t - base)
+            r, q, z = best
+            if (q - C[k]) @ N[k] * sg <= 0.5 * r or abs(z - zs[k]) > 1.5:
+                continue
+            g = r - hw[k] - o["w"] / 2                        # (from asphalt to asphalt)
+            if g < 2 * EDGE:
+                eo[k] = min(eo[k], max(0.2, g / 2 - 0.02))
+                cut[k] = max(cut[k], min(0.22 - g / 2, hw[k] * 0.3), 0.0)
+    if (eo < EDGE).any():                                       # (no notch where the other one ends a little earlier)
+        eo = np.array([eo[max(0, k - 2):k + 3].min() for k in range(len(eo))])
+        cut = np.array([cut[max(0, k - 2):k + 3].max() for k in range(len(cut))])
+    return eo, cut
+
+
 def build(B, S, rail=None):
     import roadnet as NET
     g = B.g
@@ -737,26 +1056,35 @@ def build(B, S, rail=None):
         ze = np.r_[zs[0] - g0 * 1.2 - 0.02, zs, zs[-1] + g1 * 1.2 - 0.02]
         ze[1] -= 0.012
         ze[-2] -= 0.012
-        he, se = np.r_[hw[0], hw, hw[-1]], np.r_[0.0, s + 1.2, s[-1] + 2.4]
-        for a, b in ((1.0, 0.5), (0.5, 0.0), (0.0, -0.5), (-0.5, -1.0)):
-            _strip(g, NET.MAT, Ce + Ne * (he * a)[:, None], Ce + Ne * (he * b)[:, None], ze, ze, se, "road",
+        tw = {sg: _twin(S, d, C, N, zs, hw, sg, base) for sg in (1.0, -1.0)}
+        hs = {sg: hw - tw[sg][1] for sg in (1.0, -1.0)}
+        if (tw[1.0][0] < EDGE).any() or (tw[-1.0][0] < EDGE).any():
+            B.notes["twin_decks"] = B.notes.get("twin_decks", 0) + 1
+        se = np.r_[0.0, s + 1.2, s[-1] + 2.4]
+        he = {sg: np.r_[hs[sg][0], hs[sg], hs[sg][-1]] for sg in (1.0, -1.0)}
+        for a, b, sg in ((1.0, 0.5, 1.0), (0.5, 0.0, 1.0), (0.0, -0.5, -1.0), (-0.5, -1.0, -1.0)):
+            _strip(g, NET.MAT, Ce + Ne * (he[sg] * a)[:, None], Ce + Ne * (he[sg] * b)[:, None], ze, ze, se, "road",
                    world=NET.TEX_M, up=True)
         if d["cls"] in ("primary", "secondary", "tertiary") or d["w"] > 5.5:
-            _paint(g, C, N, zs, s, hw - 0.25, 0.12)
-            _paint(g, C, N, zs, s, 0.25 - hw, 0.12)
+            _paint(g, C, N, zs, s, hs[1.0] - 0.25, 0.12)
+            _paint(g, C, N, zs, s, 0.25 - hs[-1.0], 0.12)
             nl = d["lanes"] if d["lanes"] in (2, 3, 4) else (1 if d["oneway"] and d["w"] < 6.5 else 2)
             for q in range(1, nl):
-                _paint(g, C, N, zs, s, hw * (2.0 * q / nl - 1.0), 0.12, None if nl == 4 and q == 2 else (3.0, 6.0))
+                _paint(g, C, N, zs, s, (hs[1.0] + hs[-1.0]) * q / nl - hs[-1.0], 0.12, None if nl == 4 and q == 2 else (3.0, 6.0))
         for sg in (1.0, -1.0):
+            eo = tw[sg][0]
+
             def at(o):
-                return C + N * (sg * (hw + o))[:, None]
-            e0, e1 = at(0.0), at(EDGE)
+                return C + N * (sg * (hs[sg] + o))[:, None]
+            e0, e1 = at(0.0), at(eo)
             _strip(g, "det_concrete", e0, at(0.02), zs - 0.05, zs + 0.12, s)                  # kerb
             _strip(g, "det_concrete", at(0.02), e1, zs + 0.12, zs + 0.12, s, "phys", up=True)  # edge beam top
             _strip(g, "det_concrete", e1, e1, zs + 0.12, zs - 0.48, s)                        # its face
             _strip(g, "det_concrete", e1, at(-0.15), zs - 0.48, zs - 0.48, s)                 # soffit of the overhang
             _strip(g, "det_concrete", at(-0.15), at(-0.15), zs - 0.48, zs - THICK, s)         # outer girder
-            _rail_w(g, at(0.32), N * sg, zs + 0.1)
+            _rail_w(g, at(np.minimum(0.32, eo - 0.02)), N * sg, zs + 0.1)
+            if (eo < EDGE - 0.1).any():                        # (no railing for walkers between two carriageways)
+                continue
             rp = at(EDGE - 0.12)                                                              # railing
             for h in (1.12, 0.75, 0.42):
                 g.tube("det_metal", np.c_[rp, zs + 0.1 + h], 0.028, sides=4)
@@ -778,7 +1106,10 @@ def build(B, S, rail=None):
                 q = C[k] + n * a * (hw[k] + EDGE - 0.15) + t * sg * 2.6
                 zq = min(B.ground(float(p[0]), float(p[1])) for p in (q + n * a, C[k] + n * a * (W / 2 + 0.6))) - 1.2
                 zq = min(zq, zs[k] - 2.0)
-                g.box("det_concrete", (q[0], q[1], zq), (5.6, 0.35, zs[k] + 0.1 - zq), yaw=yaw, tile=3.0, group="phys")
+                # (v101: its top under the asphalt where a carriageway runs there: the other deck's, a junction's mouth)
+                low = tw[float(a)][0][k] < EDGE - 0.05 or \
+                    (NET.field_at(S, np.array([q + t * sg * m_ for m_ in (-2.5, 0.0, 2.5)])) < 0.4).any()
+                g.box("det_concrete", (q[0], q[1], zq), (5.6, 0.35, zs[k] + (-0.3 if low else 0.1) - zq), yaw=yaw, tile=3.0, group="phys")
         # piers: every ~24 m, up to 40 % of a span aside so none stands on a road or a track
         Ld = s[-1]
         nsp = max(1, int(math.ceil(Ld / 24.0)))
@@ -795,6 +1126,9 @@ def build(B, S, rail=None):
                 c = np.array([np.interp(s0 + ds, s, C[:, 0]), np.interp(s0 + ds, s, C[:, 1])])
                 k = int(np.argmin(np.abs(s - s0 - ds)))
                 free = min(float((np.hypot(*(OP - (c + N[k] * o)).T) - OH).min()) for o in (-hw[k] * 0.6, 0, hw[k] * 0.6))
+                if hasattr(B, "road_dist"):            # v101: nor on the loop road (a deck over it)
+                    free = min([free] + [B.road_dist(float((c + N[k] * o)[0]), float((c + N[k] * o)[1])) - B.hw
+                                         for o in (-hw[k] * 0.6, 0, hw[k] * 0.6)])
                 zu = zs[k] - THICK - B.ground(float(c[0]), float(c[1]))
                 sc = min(free, 3.0) - abs(ds) / sp
                 if free > 1.3 and zu > 2.0 and (best is None or sc > best[0]):

@@ -350,7 +350,7 @@ def cycleways(B, elements, to_local):
         if P is None:
             continue
         Q, _ = _resample(P, 3.0)
-        n_m += strip(B, Q, 2.6, lambda px, py: B.ground(px, py) + 0.07, group="vis", tile=(2.6, 8.0), sides=0.2)
+        n_m += strip(B, Q, 2.6, lambda px, py: B.ground(px, py) + (-0.15 if B.over_road(float(px), float(py)) else 0.07), group="vis", tile=(2.6, 8.0), sides=0.2)
     B.notes["cycleway_m"] = int(n_m)
 
 
@@ -362,7 +362,7 @@ def farm_tracks(B, ways):
         if w["tags"].get("highway") != "track":
             continue
         Q, _ = _resample(w["line"], 3.0)
-        n_m += strip(B, Q, 3.0, lambda px, py: B.ground(px, py) + 0.08, mat="det_gravel", group="vis", tile=(3.0, 6.0), sides=0.35)
+        n_m += strip(B, Q, 3.0, lambda px, py: B.ground(px, py) + (-0.15 if B.over_road(float(px), float(py)) else 0.08), mat="det_gravel", group="vis", tile=(3.0, 6.0), sides=0.35)
     B.notes["farm_track_m"] = int(n_m)
 
 
@@ -387,12 +387,12 @@ def ditch_blockers(B, ways, elements, to_local):
 # ------------------------------------------------------------------------------------------------ street furniture
 def _signal(B, x, y, face):
     """one traffic-light post at (x, y); face = unit vector the lamps look along"""
+    import city as CT_                                       # (v101: the same head as the streets' junctions)
+    if hasattr(B, "off_asphalt"):
+        x, y = B.off_asphalt(float(x), float(y), 0.6)
     zg = B.ground(x, y)
-    yaw = math.atan2(face[1], face[0]) + math.pi / 2
-    B.g.box("det_metal", (x, y, zg - 0.3), (0.12, 0.12, 3.9), uv_full=True)
-    B.g.box("det_signback", (x, y, zg + 2.55), (0.32, 0.3, 0.95), yaw=yaw, uv_full=True)
-    for h, mat in ((3.2, "det_red_light"), (2.9, "det_lamp"), (2.6, "det_window_lit")):
-        B.g.box(mat, (x + face[0] * 0.16, y + face[1] * 0.16, zg + h), (0.2, 0.03, 0.2), yaw=yaw, uv_full=True)
+    B.g.box("det_metal", (x, y, zg - 0.3), (0.13, 0.13, 3.75), uv_full=True)
+    CT_._signal_head(B, np.array([x, y], float), zg + 2.35, np.asarray(face, float))
 
 
 def traffic_lights(B, elements, to_local, mly_local=()):
@@ -400,11 +400,23 @@ def traffic_lights(B, elements, to_local, mly_local=()):
     signalled junction and Mapillary nothing, one post per direction at the stop line"""
     step = B.c["step"]
     placed = []
+    # v101: where city.signals builds the junction (the streets' approaches), no second set of posts from here
+    city_ = []
+    S_ = getattr(B, "S", None)
+    if S_ is not None and S_.get("net") is not None:
+        try:
+            import junctions as JN_
+            city_ = [ap["node"] for ap in JN_.signal_approaches(S_)]
+        except Exception:  # noqa
+            city_ = []
+
+    def by_city(a, b):
+        return any(math.hypot(a - p[0], b - p[1]) < 45.0 for p in city_)
     for v, a, b in mly_local or ():
         if not v or not v.startswith("object--traffic-light"):
             continue
         i, d = B.nearest(a, b)
-        if d > 16.0 or any(math.hypot(a - p[0], b - p[1]) < 5.0 for p in placed):
+        if d > 16.0 or any(math.hypot(a - p[0], b - p[1]) < 5.0 for p in placed) or by_city(a, b):
             continue
         side = B.side_of_road(i, a, b)
         off = max(d, B.hw_at(i) + 1.1)                             # never on the carriageway
@@ -417,7 +429,7 @@ def traffic_lights(B, elements, to_local, mly_local=()):
             continue
         p = _node(e, to_local)
         i, d = B.nearest(*p)
-        if d > 12.0 or any(math.hypot(B.cx[i] - q[0], B.cy[i] - q[1]) < 30.0 for q in placed):
+        if d > 12.0 or any(math.hypot(B.cx[i] - q[0], B.cy[i] - q[1]) < 30.0 for q in placed) or by_city(*p):
             continue
         for back, side in ((-int(4.0 / step), -1.0), (int(4.0 / step), 1.0)):
             k = (i + back) % B.N
@@ -473,8 +485,95 @@ def pylon(B, p, yaw, h=27.0):
     return [W(0, v, z) for v, z in arms] + [W(0, 0, h + 1.2)]
 
 
+class _NoDraw:
+    """a geometry sink: a tower's arm ends computed without drawing it (v101, spans over a region seam)"""
+    far = False
+
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+
+def portal(B, p, yaw, h=12.0, half=5.5):
+    """a substation's line portal (OSM power=portal): two lattice legs across the line, a beam on top"""
+    x, y = p
+    zg = B.ground(x, y) - 0.3
+    ca, sa = math.cos(yaw), math.sin(yaw)
+
+    def W(u, v, z):
+        return (x + u * ca - v * sa, y + u * sa + v * ca, zg + z)
+    for sv in (-1, 1):
+        for su in (-1, 1):
+            B.g.tube("det_metal", [W(su * 0.7, sv * half - 0.0, 0), W(su * 0.35, sv * half, h)], 0.07, sides=4)
+        B.g.tube("det_metal", [W(-0.6, sv * half, 0.3), W(0.5, sv * half, h * 0.33), W(-0.45, sv * half, h * 0.66),
+                               W(0.35, sv * half, h - 0.2)], 0.045, sides=3)
+    for dz in (0.0, -0.9):
+        B.g.tube("det_metal", [W(0, -half - 0.3, h + dz), W(0, half + 0.3, h + dz)], 0.08, sides=4)
+    B.g.tube("det_metal", [W(0, -half, h), W(0, -half * 0.5, h - 0.9), W(0, 0, h), W(0, half * 0.5, h - 0.9), W(0, half, h)], 0.04, sides=3)
+    ends = []
+    for v in (-3.2, 0.0, 3.2):                                # the insulator strings under the beam
+        B.g.box("det_concrete", W(0, v, h - 2.6), (0.28, 0.28, 1.7), yaw=yaw)
+        ends.append(W(0, v, h - 2.6))
+    return ends + [W(0, 0, h + 0.1)]
+
+
+def bus_support(B, p, yaw, h=7.0):
+    """a point of a substation's wiring with no tower (OSM: an untagged node inside power=substation): three insulator
+    posts on a low steel frame"""
+    x, y = p
+    zg = B.ground(x, y) - 0.2
+    ca, sa = math.cos(yaw), math.sin(yaw)
+
+    def W(u, v, z):
+        return (x + u * ca - v * sa, y + u * sa + v * ca, zg + z)
+    ends = []
+    for v in (-2.6, 0.0, 2.6):
+        B.g.box("det_metal", W(0, v, 0), (0.3, 0.3, h - 1.8), yaw=yaw, tile=2.0)
+        B.g.box("det_concrete", W(0, v, h - 1.8), (0.22, 0.22, 1.6), yaw=yaw)
+        ends.append(W(0, v, h - 0.2))
+    B.g.box("det_metal", W(0, 0, h - 2.2), (0.2, 5.6, 0.25), yaw=yaw)
+    return ends + [W(0, 0, h - 0.2)]
+
+
+def transformer(B, p, yaw):
+    """a main transformer (OSM power=transformer): tank, radiators, conservator, three bushings, a concrete pad"""
+    x, y = p
+    zg = B.ground(x, y)
+    ca, sa = math.cos(yaw), math.sin(yaw)
+
+    def W(u, v, z):
+        return (x + u * ca - v * sa, y + u * sa + v * ca, zg + z)
+    B.g.box("det_concrete", W(0, 0, -0.3), (9.0, 7.0, 0.5), yaw=yaw, group="phys")
+    B.g.box("det_clad_grey", W(0, 0, 0.2), (5.2, 3.2, 3.6), yaw=yaw, group="phys")
+    for sv in (-1, 1):
+        for k in range(5):
+            B.g.box("det_clad_grey", W(-2.0 + k * 1.0, sv * 2.25, 0.6), (0.12, 1.3, 2.8), yaw=yaw)
+    B.g.box("det_clad_grey", W(-1.6, 0, 4.2), (1.0, 3.0, 0.9), yaw=yaw)
+    ends = []
+    for v in (-1.0, 0.0, 1.0):
+        B.g.box("det_concrete", W(1.2, v, 3.8), (0.25, 0.25, 1.9), yaw=yaw)
+        ends.append(W(1.2, v, 5.6))
+    return ends + [W(1.2, 0, 5.6)]
+
+
 def power_lines(B, area_elements, to_local):
     n_t = n_s = 0
+    _PYL = {}                                                 # (x, y) rounded -> the tower's wire ends
+    has_g = B.c.get("has_ground") if isinstance(getattr(B, "c", None), dict) else None
+    # v101 (the plant by Gyar utca): inside a substation OSM draws the wiring as short ways between portals,
+    # transformers and untagged points - each of those got a 27 m lattice tower; now a portal is a portal, a
+    # transformer a transformer, and an untagged point there a low insulator frame
+    import detail_build as DB
+    ntag = {e["id"]: e["tags"] for e in area_elements if e["type"] == "node" and e.get("tags", {}).get("power")}
+    subs = []
+    for e in area_elements:
+        if e["type"] == "way" and e.get("tags", {}).get("power") == "substation":
+            Q = _line(e, to_local)
+            if Q is not None and len(Q) >= 4:
+                subs.append(Q)
+    n_kind = dict(portal=0, transformer=0, bus=0)
+
+    def in_sub(q):
+        return any(DB.point_in_poly(float(q[0]), float(q[1]), Q) for Q in subs if (Q.min(0) - 3 <= q).all() and (q <= Q.max(0) + 3).all())
     for e in area_elements:
         t = e.get("tags", {})
         if e["type"] != "way" or t.get("power") != "line":
@@ -482,35 +581,114 @@ def power_lines(B, area_elements, to_local):
         P = _line(e, to_local)
         if P is None:
             continue
+        ids = list(e.get("nodes") or ())
+        if len(ids) != len(P):
+            ids = [None] * len(P)
+        # v101 (the driver: "the poles are not joined up"): a tower by the road is moved off it (it was left out, and the
+        # line broke at every road it crossed); on this region's own ground every tower stands, however far from the
+        # loop (the terrain is no longer 800 m wide); a tower two OSM ways share is built once; spans up to 700 m.
         att = []
+        P0 = P.copy()
+        P = P.copy()
+        seam_done = set()
         for k in range(len(P)):
+            key = (int(round(P[k, 0])), int(round(P[k, 1])))
+            if key in _PYL:
+                att.append(_PYL[key])
+                continue
             i, d = B.nearest(float(P[k, 0]), float(P[k, 1]))
-            if d > FAR_REACH or d < B.hw + 6.0:
+            if has_g is not None:
+                if not has_g(float(P[k, 0]), float(P[k, 1])):
+                    att.append(None)
+                    continue
+            elif d > FAR_REACH:
                 att.append(None)
                 continue
+            if d < B.hw + 6.0:
+                sd = 1.0 if (P[k, 0] - B.cx[i]) * B.nx[i] + (P[k, 1] - B.cy[i]) * B.ny[i] >= 0 else -1.0
+                P[k] = (B.cx[i] + B.nx[i] * sd * (B.hw_at(i) + 6.5), B.cy[i] + B.ny[i] * sd * (B.hw_at(i) + 6.5))
+            if hasattr(B, "off_asphalt"):
+                P[k] = B.off_asphalt(float(P[k, 0]), float(P[k, 1]), 4.0)
             a_, b_ = P[max(k - 1, 0)], P[min(k + 1, len(P) - 1)]
+            yaw_ = math.atan2(b_[1] - a_[1], b_[0] - a_[0])
+            pk_ = ntag.get(ids[k], {}).get("power")
             B.g.far = True
-            att.append(pylon(B, P[k], math.atan2(b_[1] - a_[1], b_[0] - a_[0])))
+            if pk_ == "portal":
+                _PYL[key] = portal(B, P[k], yaw_)
+                n_kind["portal"] += 1
+            elif pk_ == "transformer":
+                _PYL[key] = transformer(B, P[k], yaw_)
+                n_kind["transformer"] += 1
+            elif pk_ != "tower" and subs and in_sub(P[k]):
+                _PYL[key] = bus_support(B, P[k], yaw_)
+                n_kind["bus"] += 1
+            else:
+                _PYL[key] = pylon(B, P[k], yaw_)
+                n_t += 1
+            att.append(_PYL[key])
             B.g.far = False
-            n_t += 1
         for k in range(len(P) - 1):
+            if (att[k] is None) != (att[k + 1] is None) and has_g is not None:
+                # v101: the span over a region seam was left out by both regions (a line ended in the air at the
+                # seam); the region with the smaller tower key builds it, to where the other region's tower's arms are
+                # (that tower computed here without drawing it; not if that region moves it off a road)
+                mine_k, other_k = (k, k + 1) if att[k] is not None else (k + 1, k)
+                key_m = (int(round(P0[mine_k, 0])), int(round(P0[mine_k, 1])))
+                key_o = (int(round(P0[other_k, 0])), int(round(P0[other_k, 1])))
+                i_, d_ = B.nearest(float(P0[other_k, 0]), float(P0[other_k, 1]))
+                if key_m < key_o and d_ >= B.hw + 6.0 and not other_k in seam_done:
+                    a_, b_ = P0[max(other_k - 1, 0)], P0[min(other_k + 1, len(P0) - 1)]
+                    yaw_ = math.atan2(b_[1] - a_[1], b_[0] - a_[0])
+                    g_ = B.g
+                    B.g = _NoDraw()
+                    try:
+                        pk_ = ntag.get(ids[other_k], {}).get("power")
+                        att[other_k] = (portal if pk_ == "portal" else pylon)(B, P0[other_k], yaw_)
+                    finally:
+                        B.g = g_
+                    seam_done.add(other_k)
+                    B.notes["hv_spans_over_a_seam"] = B.notes.get("hv_spans_over_a_seam", 0) + 1
             if att[k] is None or att[k + 1] is None:
                 continue
             span = float(np.hypot(*(P[k + 1] - P[k])))
-            if span > 520.0:
+            if span > 700.0:
                 continue
             A, C = att[k], att[k + 1]
+            # v101: the conductors at least 7 m over every road (a road raised on its bank under the line: 1.2 m were left): pulled
+            # tighter where they hang too low
+            pull = 1.0
+            if hasattr(B, "wire_blocked") and A and C:
+                low_ = [(a_, min(C, key=lambda q: (q[0] - a_[0] - (P[k + 1, 0] - P[k, 0])) ** 2 + (q[1] - a_[1] - (P[k + 1, 1] - P[k, 1])) ** 2
+                                 + 25.0 * (q[2] - a_[2]) ** 2)) for a_ in sorted(A, key=lambda q: q[2])[:3]]
+                ff_ = np.linspace(0, 1, int(span / 1.3) + 2)           # (a cycle path is 3 m wide)
+
+                def hangs_low(over):
+                    return any(B.wire_blocked([(a_[0] + (c_[0] - a_[0]) * f, a_[1] + (c_[1] - a_[1]) * f,
+                                                a_[2] + (c_[2] - a_[2]) * f - 4 * 0.028 * pull * span * f * (1 - f)) for f in ff_], over=over)
+                               for a_, c_ in low_)
+                for pull in (1.0, 0.8, 0.6, 0.45, 0.3, 0.2):
+                    if not hangs_low(7.0):
+                        break
+                else:
+                    B.notes["hv_spans_low_over_a_road"] = B.notes.get("hv_spans_low_over_a_road", 0) + 1
+                    if hangs_low(4.6):                                 # (still in a car's way: not strung)
+                        B.notes["hv_spans_in_a_road_dropped"] = B.notes.get("hv_spans_in_a_road_dropped", 0) + 1
+                        continue
+                if pull < 1.0:
+                    B.notes["hv_spans_pulled_up"] = B.notes.get("hv_spans_pulled_up", 0) + 1
             # the two towers may list their arm ends mirrored: pair each end with the nearer one
             for j, a in enumerate(A):
                 c = min(C, key=lambda q: (q[0] - a[0] - (P[k + 1, 0] - P[k, 0])) ** 2 + (q[1] - a[1] - (P[k + 1, 1] - P[k, 1])) ** 2
                         + 25.0 * (q[2] - a[2]) ** 2) if j < len(A) - 1 else C[-1]
-                sag = 0.028 * span * (0.6 if j == len(A) - 1 else 1.0)
+                sag = 0.028 * span * pull * (0.6 if j == len(A) - 1 else 1.0)
                 pts = [(a[0] + (c[0] - a[0]) * f, a[1] + (c[1] - a[1]) * f, a[2] + (c[2] - a[2]) * f - 4 * sag * f * (1 - f))
                        for f in np.linspace(0, 1, 9)]
                 B.g.tube("det_wire", pts, 0.03, sides=3)
             n_s += 1
     B.notes["pylons"] = n_t
     B.notes["hv_spans"] = n_s
+    for k_, v_ in n_kind.items():
+        B.notes["substation_" + k_] = v_
 
 
 def _far_ok(B, c, reach=FAR_REACH):

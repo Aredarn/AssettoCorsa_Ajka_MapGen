@@ -127,10 +127,10 @@ def clear(records, log=print):
     coarse = SF._grow(np.unique(((np.floor((k // K - K // 2) * G / 20.0).astype(np.int64) + K // 2) * K +
                                  np.floor((k % K - K // 2) * G / 20.0).astype(np.int64) + K // 2)))
     first = None
-    for turn in range(3):
+    for turn in range(5):
         drop, area = _pokes(records, net, coarse)
         first = area if first is None else first
-        if not drop or turn == 2:
+        if not drop or turn == 4:
             break
         px = np.array(sorted(drop), np.int64)
         pk = (px[:, 0] + (1 << 30)) * (1 << 31) + px[:, 1] + (1 << 30)
@@ -208,3 +208,19 @@ def _keep(r, keep):
     r["V"], r["UV"], r["F"] = np.asarray(r["V"])[used], np.asarray(r["UV"])[used], inv.reshape(-1, 3)
     if fm is not None:
         r["face_mat"] = np.asarray(fm)[keep]
+
+
+def write_ref(path, S):
+    """v101: what bridges/v101/onroad.py (the check "nothing on a carriageway") needs to know besides the finished meshes: the car
+    parks (things may stand on them) and the middle lines of the dual carriageways (their barrier stands there)"""
+    import dual as DU
+    import streets as ST
+    lots = [np.asarray(lt["P"], float) for lt in (S or {}).get("lots") or () if len(lt["P"]) > 2]
+    med = [np.asarray(m, float)[:, :2] for m, _ in ST.medians(S)] if S and S.get("ways") else []
+    for c in DU.corridors():
+        s = np.arange(0.0, c["L"][-1], 1.0)
+        med.append(DU._pos(c, s, np.zeros(len(s))))
+    ends = [np.asarray(d["P"], float) for d in (S or {}).get("decks") or ()]
+    cat = lambda q: np.vstack(q) if q else np.zeros((0, 2))                    # noqa: E731
+    np.savez(path, lots=cat(lots), lot_n=np.array([len(q) for q in lots], int), med=cat(med), med_n=np.array([len(q) for q in med], int),
+             deck=cat(ends), deck_n=np.array([len(q) for q in ends], int))

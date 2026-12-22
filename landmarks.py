@@ -591,6 +591,9 @@ def build_extras(B, elements, to_local, extra_cross=()):
                 cemetery(B, _ccw(P), np.random.default_rng(int(e["id"]) % (2 ** 32)))
         elif e["type"] == "way":
             if t.get("amenity") in ("parking", "bus_station") or (t.get("amenity") == "fuel" and "building" not in t):
+                if t.get("amenity") == "parking" and ("building" in t or t.get("parking") in (
+                        "underground", "multi-storey", "rooftop")):
+                    continue                                 # (a garage: its building stands there, no plate on the slope)
                 P = way_xy(e)
                 if P is None or len(P) < 4:
                     continue

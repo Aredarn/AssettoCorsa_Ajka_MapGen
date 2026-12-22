@@ -25,6 +25,15 @@ TILE["asphalt_w"], TILE["asphalt_l"] = 2.52, 12.0
 
 
 # =========================================================================================== small geometry kit
+
+def _hv(t):
+    """a power=line of 100 kV and more (or one OSM gives no voltage: in this area those are the 132 kV lines on pylons)"""
+    v = str(t.get("voltage") or "").split(";")[0].strip()
+    try:
+        return float(v) >= 100000 if v else True
+    except ValueError:
+        return True
+
 class Geo:
     """collects triangles per (material, group); group 'phys' becomes collision (walls), others are visual"""
 
@@ -231,6 +240,20 @@ def points_in_poly(px, py, P):
     return inside
 
 
+def point_in_poly(x, y, P):
+    return bool(points_in_poly(np.array([float(x)]), np.array([float(y)]), np.asarray(P, float))[0])
+
+
+def _seg_dist(P, x, y):
+    """distance from (x, y) to the outline P (closed)"""
+    A = np.asarray(P, float)
+    B = np.roll(A, -1, axis=0)
+    d = B - A
+    L2 = np.maximum((d * d).sum(1), 1e-12)
+    t = np.clip(((x - A[:, 0]) * d[:, 0] + (y - A[:, 1]) * d[:, 1]) / L2, 0, 1)
+    return float(np.min(np.hypot(A[:, 0] + t * d[:, 0] - x, A[:, 1] + t * d[:, 1] - y)))
+
+
 # =========================================================================================== the builder
 class DetailBuilder:
     def __init__(self, ctx):
@@ -296,6 +319,30 @@ class DetailBuilder:
             u = (px - cx) * tx + (py - cy) * ty
             sg = 1.0 if s >= 0 else -1.0
             px, py = cx + tx * u + nx * sg * (hw + clear), cy + ty * u + ny * sg * (hw + clear)
+        # v101 (the driver: lamps and poles on the road at Ajka's junctions): the street strips do not know the
+        # junctions' widened corners, turn lanes and pads - the network's own field does (< 0 on its asphalt)
+        if self.S is not None and self.S.get("net"):
+            import roadnet as RN_
+            e = 0.6
+            for _ in range(5):
+                f = float(RN_.field_at(self.S, np.array([[px, py]]))[0])
+                if f >= clear - 0.05:
+                    break
+                F = RN_.field_at(self.S, np.array([[px + e, py], [px - e, py], [px, py + e], [px, py - e]]))
+                gx, gy = (F[0] - F[1]) / (2 * e), (F[2] - F[3]) / (2 * e)
+                gn = math.hypot(gx, gy)
+                if gn < 1e-3:
+                    break
+                mv = min((clear - f) / max(gn, 0.5) + 0.1, 15.0)
+                px, py = px + gx / gn * mv, py + gy / gn * mv
+                self.notes["posts_off_junction_asphalt"] = self.notes.get("posts_off_junction_asphalt", 0) + (1 if _ == 0 else 0)
+        zd = self.on_a_deck(px, py, 0.85 + 0.3)                    # v101: at a deck's end the bank is as high as the deck
+        if zd is not None and self.ground(px, py) > zd - 4.0:
+            D = self._decks()
+            k = int(np.argmin(np.hypot(D[:, 0] - px, D[:, 1] - py) - D[:, 3]))
+            sg = 1.0 if (px - D[k, 0]) * D[k, 4] + (py - D[k, 1]) * D[k, 5] >= 0 else -1.0
+            m = D[k, 3] + 0.85 + clear
+            px, py = float(D[k, 0] + D[k, 4] * sg * m), float(D[k, 1] + D[k, 5] * sg * m)
         return px, py
 
     # ------------------------------------------------------------ queries
@@ -334,6 +381,91 @@ class DetailBuilder:
                 if m_ < best:
                     best, bp = m_, q_
         return best, bp
+
+    def _own_idx(self, P):
+        """the indexed outlines that are this building itself (same corners)"""
+        c = np.asarray(P, float).mean(0)
+        out = set()
+        for k in getattr(self, "_bld_grid", {}).get((int(c[0] // 25), int(c[1] // 25)), ()):
+            Q = self._bld_polys[k]
+            if len(Q) == len(P) and np.allclose(Q.mean(0), c, atol=0.05):
+                out.add(k)
+        return out
+
+    def _index_buildings(self, polys):
+        """v101: every building outline in a 25 m grid (in_building / overlaps_building)"""
+        self._bld_polys = polys
+        self._bld_grid = {}
+        for k, P in enumerate(polys):
+            lo, hi = P.min(0), P.max(0)
+            for gx in range(int(lo[0] // 25), int(hi[0] // 25) + 1):
+                for gy in range(int(lo[1] // 25), int(hi[1] // 25) + 1):
+                    self._bld_grid.setdefault((gx, gy), []).append(k)
+
+    def in_building(self, x, y, margin=0.5, skip=None):
+        """index of a building whose outline (grown by `margin`) holds (x, y), or None"""
+        for k in getattr(self, "_bld_grid", {}).get((int(x // 25), int(y // 25)), ()):
+            if k == skip:
+                continue
+            P = self._bld_polys[k]
+            lo, hi = P.min(0) - margin, P.max(0) + margin
+            if not (lo[0] < x < hi[0] and lo[1] < y < hi[1]):
+                continue
+            if point_in_poly(x, y, P) or (margin > 0 and _seg_dist(P, x, y) < margin):
+                return k
+        return None
+
+    def out_of_buildings(self, x, y, margin=0.5, reach=3.0):
+        """a post / sign / lamp foot inside a building: moved to the nearest free point within `reach` m, else None"""
+        if self.in_building(x, y, margin) is None:
+            return x, y
+        for r in np.arange(0.5, reach + 0.01, 0.5):
+            for a in np.linspace(0, 2 * math.pi, 16, endpoint=False):
+                q = (x + r * math.cos(a), y + r * math.sin(a))
+                if self.in_building(q[0], q[1], margin) is None and self.road_dist(q[0], q[1]) - self.hw >= 0.6:
+                    return q
+        return None
+
+    def overlaps_building(self, Q, own=None, area=2.0):
+        """does outline Q cover more than `area` m2 of another building (own: the outlines it may cover)?"""
+        lo, hi = Q.min(0), Q.max(0)
+        xs = np.arange(lo[0] + 0.5, hi[0], 1.0)
+        ys = np.arange(lo[1] + 0.5, hi[1], 1.0)
+        n = 0
+        for x in xs:
+            for y in ys:
+                if point_in_poly(x, y, Q):
+                    k = self.in_building(x, y, 0.0)
+                    if k is not None and (own is None or k not in own):
+                        n += 1
+                        if n > area:
+                            return True
+        return False
+
+    def _trim_rect(self, rc, ra, rb, rt, min_area):
+        """v101b: a house's rectangle (centre rc, half sides ra, rb, angle rt) with the side(s) over a street moved back,
+        0.5 m at a time, until no point of it is within 0.2 m of a carriageway; None if less than min_area is left"""
+        ct, st = math.cos(rt), math.sin(rt)
+        lo, hi = np.array([-ra, -rb]), np.array([ra, rb])
+        for _ in range(60):
+            if (hi[0] - lo[0]) * (hi[1] - lo[1]) < min_area or (hi - lo).min() < 3.0:
+                return None
+            bad = []
+            for u in np.linspace(lo[0], hi[0], 11):
+                for v in np.linspace(lo[1], hi[1], 7):
+                    if self.road_dist(float(rc[0] + u * ct - v * st), float(rc[1] + u * st + v * ct)) < self.hw + 0.2:
+                        bad.append((u, v))
+            if not bad:
+                C = [(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])]
+                return np.array([(rc[0] + u * ct - v * st, rc[1] + u * st + v * ct) for u, v in C])
+            m = np.mean(bad, 0)
+            c, h = (lo + hi) / 2, (hi - lo) / 2
+            k = int(np.argmax(np.abs(m - c) / h))          # the side the street lies over
+            if m[k] > c[k]:
+                hi[k] -= 0.5
+            else:
+                lo[k] += 0.5
+        return None
 
     def _push_off(self, P, mg):
         """a building that stands on a street: first pushed away from it (up to 6 m), then shrunk to 88 / 75 % about its
@@ -378,13 +510,16 @@ class DetailBuilder:
                     parts_ = rect_parts(P0_)
             if parts_:
                 n_split_ += 1
+                tw_ = dict(tg0_)
+                tw_["_wing_of"] = str(b.get("id"))             # (v101: the wings share height, colours, roof)
                 for q_ in parts_:
-                    exp_.append(dict(b, poly=q_))
+                    exp_.append(dict(b, poly=q_, tags=tw_, wing=True))
             else:
                 exp_.append(b)
         if n_split_:
             self.notes["blocks_split_in_wings"] = n_split_
         buildings = exp_
+        self._index_buildings([np.asarray(b["poly"], float) for b in buildings if len(b["poly"]) >= 3])
         for b in buildings:
             P = b["poly"]
             if len(P) < 3:
@@ -477,13 +612,28 @@ class DetailBuilder:
                         break
             if hit:
                 pieces = []
+                fc_ = False
                 if area > 160.0 and self.S is not None and self.S.get("net") is not None:
                     pieces = [q_ for q_ in WK.clip_off_roads(self, P) if poly_area(q_) > 0.35 * area or poly_area(q_) > 250.0]
                 if not pieces:
                     Q95_ = self._push_off(P, mg_)             # v95: shrunk / pushed off the carriageway instead of dropped
+                    if Q95_ is not None and (b.get("wing") or self.overlaps_building(Q95_, own=self._own_idx(P))):
+                        Q95_ = None                           # v101: not into the neighbour (nor a wing out of its block)
+                        self.notes["pushed_into_neighbour"] = self.notes.get("pushed_into_neighbour", 0) + 1
                     if Q95_ is not None:
                         pieces = [Q95_]
                         self.notes["buildings_pushed_off"] = self.notes.get("buildings_pushed_off", 0) + 1
+                if not pieces and self.S is not None and self.S.get("net") is not None:
+                    # v101b: not dropped (real OSM houses went missing in Veszprem's centre, box city1: 189 pushed into
+                    # the neighbour + 204 on streets - section-builder): the part off the carriageway stays where OSM
+                    # has it (its front clipped at the street; a wing within its own outline), if that is most of it
+                    try:
+                        pieces = [q_ for q_ in WK.clip_off_roads(self, P, margin=0.3) if poly_area(q_) > 0.45 * area]
+                    except Exception:  # noqa
+                        pieces = []
+                    if pieces:
+                        self.notes["buildings_front_clipped"] = self.notes.get("buildings_front_clipped", 0) + 1
+                        fc_ = True
                 if not pieces:
                     self.notes["buildings_on_streets_skipped"] = self.notes.get("buildings_on_streets_skipped", 0) + 1
                     continue
@@ -494,8 +644,12 @@ class DetailBuilder:
                     # (its roof is the piece's bounding rectangle: not where that reaches over the street)
                     if min(self.road_dist(float(rc_[0] + u_ * ra_ * ct_ - v_ * rb_ * st2_), float(rc_[1] + u_ * ra_ * st2_ + v_ * rb_ * ct_))
                            for u_ in np.linspace(-1, 1, 13) for v_ in np.linspace(-1, 1, 9)) < self.hw + 0.2:
-                        self.notes["roofs_over_streets_skipped"] = self.notes.get("roofs_over_streets_skipped", 0) + 1
-                        continue
+                        tr_ = self._trim_rect(rc_, ra_, rb_, rt_, 0.45 * area) if fc_ else None
+                        if tr_ is None:
+                            self.notes["roofs_over_streets_skipped"] = self.notes.get("roofs_over_streets_skipped", 0) + 1
+                            continue
+                        q_ = tr_                         # v101b: its rectangle, the street side trimmed back
+                        self.notes["buildings_front_trimmed"] = self.notes.get("buildings_front_trimmed", 0) + 1
                     church = kind in ("church", "chapel") or tags.get("amenity") == "place_of_worship"
                     d_ = min(self.road_dist(px, py) for px, py in q_)
                     self.house(q_, poly_area(q_), tags, church, False, d_, b.get("id"))
@@ -652,7 +806,10 @@ class DetailBuilder:
                 aq("w_pan" if w > 1.5 else win1, t - w / 2, t + w / 2, z + 0.85, z + 0.85 + h, 0.03, lit)
 
     def house(self, P, area, tags, church, shed, dmin, bid=None):
-        rng = np.random.default_rng(abs(hash((round(P[0, 0], 1), round(P[0, 1], 1)))) % (2 ** 32))
+        if tags.get("_wing_of"):                               # v101: one block, one look (no wing taller than its neighbour wing)
+            rng = np.random.default_rng(int(__import__("zlib").crc32(tags["_wing_of"].encode())))
+        else:
+            rng = np.random.default_rng(abs(hash((round(P[0, 0], 1), round(P[0, 1], 1)))) % (2 ** 32))
         gz = np.array([self.ground(px, py) for px, py in P])
         cen = P.mean(0)
         gz_c = self.ground(*cen)
@@ -964,10 +1121,13 @@ class DetailBuilder:
     # ------------------------------------------------------------ signs
     def board(self, mat_front, mat_back, i, lateral, face, w, h, z_bottom, posts=2):
         """sign board at centre-line sample i, lateral offset, facing +t (face=1) or -t (face=-1)"""
+        if self.on_deck(i):
+            return
         lateral = lateral - math.copysign(self.hw - self.hw_at(i), lateral)     # follow the real road edge
         x0 = self.cx[i] + self.nx[i] * lateral
         y0 = self.cy[i] + self.ny[i] * lateral
         x0, y0 = self.off_asphalt(x0, y0)                     # (a side road's mouth: not on its asphalt)
+        self.__dict__.setdefault("_boards", []).append((x0, y0, w, mat_front, face))
         zg = self.ground(x0, y0)
         zb = zg + z_bottom
         # board plane is perpendicular to the road; its front faces travel coming from direction `face`
@@ -993,6 +1153,38 @@ class DetailBuilder:
             t = 0.0 if posts == 1 else (-0.35 + 0.7 * k) * w
             px, py = x0 + rx * t - fx * 0.06, y0 + ry * t - fy * 0.06
             self.g.box("det_metal", (px, py, zg - 0.3), (0.07, 0.07, z_bottom + h + 0.35), yaw=math.atan2(fy, fx), uv_full=True)
+
+    def on_deck(self, i):
+        """v101: loop sample i lies on the loop's own bridge (nothing of the roadside stands there: it stood in the
+        field under it)"""
+        if getattr(self, "_deck_ix", None) is None:
+            self._deck_ix = {int(k) for d in ((self.c.get("streets") or {}).get("loop_decks") or ()) for k in d["span"]}
+        return int(i) in self._deck_ix
+
+    def board_spot(self, mat, k, lateral, face, w):
+        """v101: the loop sample nearest to k where a board does not stand in or right behind another one (the
+        detections of several signs of one junction all land on the same few metres of verge: three boards on one
+        post by Burger King); None if the same sign stands there already or there is no room within 24 m"""
+        step = float(self.c["step"])
+        old = self.__dict__.setdefault("_boards", [])
+        chev = "chev" in mat
+
+        def at(j):
+            la = lateral - math.copysign(self.hw - self.hw_at(j), lateral)
+            return self.off_asphalt(self.cx[j] + self.nx[j] * la, self.cy[j] + self.ny[j] * la)
+        x, y = at(k)
+        near = [b for b in old if abs(b[0] - x) < 60.0 and abs(b[1] - y) < 60.0]
+        if not chev and any(b[3] == mat and b[4] == face and math.hypot(b[0] - x, b[1] - y) < 25.0 for b in near):
+            return None
+        for m in (0, -3, 3, -6, 6, -9, 9, -12, 12, -16, 16, -20, 20, -24, 24):
+            j = (k + int(round(m / step))) % self.N
+            if self.on_deck(j):
+                continue
+            x, y = at(j)
+            if all(math.hypot(b[0] - x, b[1] - y) >= (3.0 if chev and "chev" in b[3] else 5.0 + 2.0 * max(b[2], w, 1.0) - 2.0)
+                   for b in near):
+                return j
+        return None
 
     def village_signs(self):
         n = 0
@@ -1069,12 +1261,14 @@ class DetailBuilder:
                 near_j[(i + o) % self.N] = True
         n = 0
         for i in range(0, self.N, every):
-            if not self.stretch[i] or self.inside_village[i] or near_j[i]:
+            if not self.stretch[i] or self.inside_village[i] or near_j[i] or self.on_deck(i):
                 continue
             yaw = math.atan2(self.ty[i], self.tx[i])
             for side in (-1, 1):
                 lat = side * (self.hw_at(i) + 0.8)
                 px, py = self.cx[i] + self.nx[i] * lat, self.cy[i] + self.ny[i] * lat
+                if self.over_road(px, py):                   # (v101: where a slip road or the other carriageway joins)
+                    continue
                 zg = min(self.ground(px, py), self.cz[i]) - 0.15
                 self.g.box("det_delineator", (px, py, zg), (0.12, 0.1, 1.15), yaw=yaw, uv_full=True)
                 n += 1
@@ -1229,8 +1423,15 @@ class DetailBuilder:
             if not town[i] or self.mly_near("light", i, 30.0):
                 continue
             side = 1.0 if (i // k) % 2 == 0 else -1.0
-            lat = side * (self.hw + 2.6)
+            lat = side * (self.hw_at(i) + 2.6)
             px, py = self.cx[i] + self.nx[i] * lat, self.cy[i] + self.ny[i] * lat
+            px, py = self.off_asphalt(px, py, 1.0)                    # v101: not on a side street's mouth
+            q_ = self.out_of_buildings(px, py)
+            if q_ is None:
+                continue
+            px, py = q_
+            if not self.lamp_room(px, py, 8.0):
+                continue
             z = self.ground(px, py)
             yaw = math.atan2(self.ny[i], self.nx[i])
             self.g.box("det_metal", (px, py, z - 0.3), (0.16, 0.16, 8.3), yaw=yaw, uv_full=True)
@@ -1273,8 +1474,18 @@ class DetailBuilder:
         if len(pts) < 3:
             return
         L = np.r_[0, np.cumsum(np.hypot(*np.diff(pts[:, :2], axis=0).T))]
+        # v101: open where a street's asphalt joins at the same height (a rail stood across a slip road's lane)
+        mouth = np.zeros(len(pts), bool)
+        if self.S is not None and self.S.get("net") is not None:
+            import roadnet as NET_
+            mouth = np.asarray(NET_.field_at(self.S, pts[:, :2])) < 0.15
+            q_ = np.nonzero(mouth)[0]
+            if len(q_):
+                mouth[q_] = np.abs(np.asarray(NET_.surface(self.S, pts[q_, :2])) - float(self.c.get("base", 0.0)) - pts[q_, 2]) < 1.5
         # beam: two faces (front towards the road, back away), sampled every sample
         for k in range(len(pts) - 1):
+            if mouth[k] or mouth[k + 1]:
+                continue
             a, b = pts[k], pts[k + 1]
             za, zb = a[2] + 0.55, b[2] + 0.55
             ta, tb = a[2] + 0.88, b[2] + 0.88
@@ -1289,6 +1500,8 @@ class DetailBuilder:
         for k in range(nposts + 1):
             t = min(k * 2.0, L[-1])
             j = min(int(np.searchsorted(L, t)), len(pts) - 1)
+            if mouth[j]:
+                continue
             p = pts[j]
             i = idx[j]
             off = side * 0.12
@@ -1379,55 +1592,327 @@ class DetailBuilder:
 
     # ------------------------------------------------------------ power lines
     def power_lines(self, lines):
+        """OSM minor_line (and power=line under 100 kV) on concrete poles, three sagging wires between every two poles.
+        v101 (the driver: "the poles are still not joined up in many places"): every pole on this region's own ground
+        is kept (it was dropped more than 160 m from a road, and its two spans with it), spans up to 320 m get wires
+        (they stopped at 120 m), a pole shared by two OSM ways is built once, a pole on any road surface is moved off it."""
+        has_g = self.c.get("has_ground") if isinstance(self.c, dict) else None
+        if not hasattr(self, "_pw_at"):
+            self._pw_at = {}                                            # (x, y) rounded -> pole (x, y, z)
+            self._pw_spans = set()
         n_poles = n_spans = 0
         for line in lines:
-            P = line
+            P = np.asarray(line, float)
             if len(P) < 2:
                 continue
-            poles = []
-            for k, (px, py) in enumerate(P):
-                i, d = self.nearest(px, py)
-                if d > 160:
-                    if self.sidx is None or self.road_dist(px, py) - self.hw > 160:     # (the open roads count too)
-                        poles.append(None)
-                        continue
-                    poles.append((px, py, self.ground(px, py)))        # off the loop: where the line really runs
+            poles, keys, fresh = [], [], []
+            for px, py in P:
+                key = (int(round(px)), int(round(py)))
+                keys.append(key)
+                if key in self._pw_at:
+                    poles.append(self._pw_at[key])
+                    fresh.append(False)
                     continue
-                if d < self.hw + 1.2:                                  # never on the carriageway
-                    side = self.side_of_road(i, px, py)
-                    px, py = self.cx[i] + self.nx[i] * side * (self.hw + 1.5), self.cy[i] + self.ny[i] * side * (self.hw + 1.5)
-                poles.append((px, py, self.ground(px, py)))
+                if has_g is not None and not has_g(float(px), float(py)):
+                    poles.append(None)                                  # (another region's ground: its pole)
+                    fresh.append(False)
+                    continue
+                if self.road_dist(px, py) - self.hw < 1.2:              # never on a carriageway or a street
+                    px, py = self.off_asphalt(px, py, 1.5)
+                    if self.in_median(px, py):                          # (v101: moved out of the asphalt into the median)
+                        px, py = self.out_of_median(px, py) or (px, py)
+                        self.notes["power_poles_out_of_a_median"] = self.notes.get("power_poles_out_of_a_median", 0) + 1
+                p = (float(px), float(py), float(self.ground(px, py)))
+                self._pw_at[key] = p
+                poles.append(p)
+                fresh.append(True)
             for k in range(len(poles)):
                 p = poles[k]
-                if p is None:
+                if p is None or not fresh[k]:
                     continue
-                nb = poles[k + 1] if k + 1 < len(poles) and poles[k + 1] else (poles[k - 1] if k > 0 and poles[k - 1] else None)
-                yaw = math.atan2(nb[1] - p[1], nb[0] - p[0]) if nb else 0.0
+                a = poles[k - 1] if k > 0 and poles[k - 1] else p
+                b = poles[k + 1] if k + 1 < len(poles) and poles[k + 1] else p
+                yaw = math.atan2(b[1] - a[1], b[0] - a[0]) if (a is not b) else 0.0
                 self.pole(p, yaw)
                 n_poles += 1
             for k in range(len(poles) - 1):
                 a, b = poles[k], poles[k + 1]
+                if (a is None) != (b is None) and has_g is not None:
+                    # v101: a span over a region seam was left out by both regions (a pole without its wire at the
+                    # seam); the region with the smaller end key builds it, to the other region's pole where it stands
+                    mine_k, other_k = (k, k + 1) if a is not None else (k + 1, k)
+                    if keys[mine_k] < keys[other_k]:
+                        ox, oy = map(float, P[other_k])
+                        if a is None:
+                            a = (ox, oy, float(self.ground(ox, oy)))
+                        else:
+                            b = (ox, oy, float(self.ground(ox, oy)))
+                        self.notes["power_spans_over_a_seam"] = self.notes.get("power_spans_over_a_seam", 0) + 1
                 if a is None or b is None:
                     continue
-                span = math.hypot(b[0] - a[0], b[1] - a[1])
-                if span < 5 or span > 120:
+                sk = (min(keys[k], keys[k + 1]), max(keys[k], keys[k + 1]))
+                if sk in self._pw_spans:
                     continue
-                yaw = math.atan2(b[1] - a[1], b[0] - a[0])
-                px_, py_ = -math.sin(yaw), math.cos(yaw)
-                for off in (-0.7, 0.0, 0.7):
-                    pts = []
-                    for t in np.linspace(0, 1, 12):
-                        x = a[0] + (b[0] - a[0]) * t + px_ * off
-                        y = a[1] + (b[1] - a[1]) * t + py_ * off
-                        z = (a[2] + 8.55) * (1 - t) + (b[2] + 8.55) * t - 4 * 0.012 * span * t * (1 - t) * 1.0 * (span / 40.0)
-                        pts.append((x, y, z))
-                    self.g.tube("det_wire", pts, 0.012)
-                n_spans += 1
-        self.notes["power_poles"] = n_poles
-        self.notes["power_spans"] = n_spans
+                if self.wire_span(a, b, 8.55, (-0.7, 0.0, 0.7), 320.0):
+                    self._pw_spans.add(sk)
+                    n_spans += 1
+        self.notes["power_poles"] = self.notes.get("power_poles", 0) + n_poles
+        self.notes["power_spans"] = self.notes.get("power_spans", 0) + n_spans
+
+    def in_median(self, x, y):
+        """v101: True between the two carriageways of a divided road (a one-way street on either side, run the opposite
+        way, the loop road may be one of them; or a corridor of dual.json). No power pole stands there in reality (Street
+        View on road 8 before Veszprem): the photo detections scatter by metres"""
+        M = getattr(self, "_oneway_pts", None)
+        if M is None:
+            rows = []
+            for w in ((self.S or {}).get("ways") or ()):
+                P = np.asarray(w["P"], float)
+                if w.get("oneway") and not w.get("ring") and len(P) > 1 and w.get("cls") not in ("service", "cycleway", "footway", "path"):
+                    t = np.gradient(P, axis=0)
+                    t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+                    rows.append(np.c_[P, t, np.zeros(len(P))])
+            if rows:
+                rows.append(np.c_[self.cx, self.cy, self.tx, self.ty, np.ones(self.N)])
+            M = self._oneway_pts = np.vstack(rows) if rows else np.zeros((0, 5))
+        import dual as DU_
+        a, sep = DU_.across([(x, y)])
+        if a[0] < sep[0] / 2:
+            return True
+        if not len(M):
+            return False
+        v = M[:, :2] - (x, y)
+        d = np.hypot(v[:, 0], v[:, 1])
+        k = np.nonzero((d < 24.0) & (np.abs((v * M[:, 2:4]).sum(1)) < 0.4 * d + 1.5))[0]    # (abreast of the point)
+        if len(k) < 2:
+            return False
+        i = k[np.argmin(d[k])]
+        dt = M[k, 2:4] @ M[i, 2:4]
+        opp = np.where((M[k, 4] > 0) | (M[i, 4] > 0), np.abs(dt) > 0.85, dt < -0.85)
+        side = (v[k] @ v[i]) < -0.5 * d[k] * d[i]
+        return bool((opp & side & (d[k] + d[i] < 30.0) & (M[k, 4] + M[i, 4] < 2)).any())
+
+    def out_of_median(self, x, y):
+        """the nearest spot on an outer verge, straight across the road (None if there is none within 32 m)"""
+        _, _, _, _, nx, ny, _ = self.road_frame(x, y)
+        for m in np.arange(2.0, 32.0, 1.0):
+            for sg in (1.0, -1.0):
+                q = (x + nx * sg * m, y + ny * sg * m)
+                if self.road_dist(*q) - self.hw >= 1.5 and not self.in_median(*q):
+                    return float(q[0]), float(q[1])
+        return None
+
+    def _decks(self):
+        """(x, y, height, half width, normal) along every bridge deck that carries a road: the loop's own and the streets'"""
+        D = getattr(self, "_deck_pts", None)
+        if D is None:
+            rows = []
+            hwa = np.asarray(self.hwv if self.hwv is not None else np.full(self.N, self.hw), float)
+            for d in ((self.c.get("streets") or {}).get("loop_decks") or ()):
+                for i in np.asarray(d["span"], int):
+                    rows.append((self.cx[i], self.cy[i], self.cz[i], hwa[i], self.nx[i], self.ny[i]))
+            zb = float(self.c.get("base", 0.0))
+            for d in (self.S or {}).get("decks") or ():
+                if d.get("z") is None:
+                    continue
+                P = np.asarray(d["P"], float)
+                L = np.r_[0.0, np.cumsum(np.hypot(*np.diff(P, axis=0).T))]
+                t = np.linspace(0.0, L[-1], int(L[-1]) + 2)
+                Q = np.c_[np.interp(t, L, P[:, 0]), np.interp(t, L, P[:, 1])]
+                T = np.gradient(Q, axis=0)
+                T /= np.maximum(np.hypot(*T.T), 1e-9)[:, None]
+                rows += list(zip(Q[:, 0], Q[:, 1], np.interp(t, L, d["z"]) - zb, np.full(len(t), d["w"] / 2), -T[:, 1], T[:, 0]))
+            D = self._deck_pts = np.array(rows, float).reshape(-1, 6)
+        return D
+
+    def on_a_deck(self, x, y, margin=0.9):
+        """v101: the height of the bridge deck over (or at) this spot, None if there is none"""
+        D = self._decks()
+        if not len(D):
+            return None
+        m = np.hypot(D[:, 0] - x, D[:, 1] - y) < D[:, 3] + margin
+        return float(D[m, 2].max()) if m.any() else None
+
+    def post_room(self, x, y, top):
+        """v101: can a post `top` m high stand here? Not under a bridge it would poke through, not at a deck's end, not on
+        the asphalt of the loop or a street"""
+        zd = self.on_a_deck(x, y)
+        if zd is not None and self.ground(x, y) + top > zd - 1.4:
+            return False
+        if self.road_dist(x, y) - self.hw < 0.15:
+            return False
+        if self.S is not None and self.S.get("net"):
+            import roadnet as RN_
+            return float(RN_.field_at(self.S, np.array([[x, y]]))[0]) > 0.15
+        return True
+
+    def over_road(self, x, y):
+        """v101: True on the asphalt of the loop or of the street network (a track's or path's strip dips under it there)"""
+        if self.road_dist(x, y) - self.hw < 0.05:
+            return True
+        if self.S is not None and self.S.get("net"):
+            import roadnet as RN_
+            return float(RN_.field_at(self.S, np.array([[x, y]]))[0]) < 0.05
+        return False
+
+    def lamp_room(self, x, y, top=7.0):
+        """v101: post_room, not between two carriageways (Street View 2026: road 8 at road 73's bridge has them on the outer
+        sides only), and no other lamp within 6 m (the photo detections see one lamp twice)"""
+        old = self.__dict__.setdefault("_lamps", [])
+        if not self.post_room(x, y, top) or self.in_median(x, y) or any(abs(a - x) < 6.0 and math.hypot(a - x, b - y) < 6.0 for a, b in old):
+            self.notes["lamps_on_road_or_double_dropped"] = self.notes.get("lamps_on_road_or_double_dropped", 0) + 1
+            return False
+        old.append((x, y))
+        return True
+
+    def wire_blocked(self, pts, over=4.6):
+        """v101: True if a wire through these points passes less than 5 m over a deck (the loop's own bridge, a street's
+        bridge) or less than `over` m over any other carriageway (a road raised on its bank)"""
+        P = np.asarray(pts, float).reshape(-1, 3)
+        D = self._decks()
+        if len(D):
+            m = np.hypot(D[None, :, 0] - P[:, None, 0], D[None, :, 1] - P[:, None, 1]) < D[None, :, 3] + 2.0
+            if (m & (P[:, None, 2] < D[None, :, 2] + 5.0)).any():
+                return True
+        G = getattr(self, "_street_cells", None)
+        if G is None:
+            zb = float(self.c.get("base", 0.0))
+            hwa = np.asarray(self.hwv if self.hwv is not None else np.full(self.N, self.hw), float)
+            R = [np.c_[self.cx, self.cy, self.cz, hwa]]
+            for w in ((self.S or {}).get("ways") or ()):
+                if w.get("z") is not None and len(w["P"]) > 1:
+                    lo_ = 1.1 if w.get("cls") in ("cycleway", "footway", "path", "pedestrian", "track") else 0.0    # (3.5 m is enough there)
+                    R.append(np.c_[np.asarray(w["P"], float), np.asarray(w["z"], float) - zb - lo_, np.full(len(w["P"]), w["w"] / 2)])
+            R = np.vstack(R)
+            c = np.floor(R[:, :2] / 12.0).astype(np.int64)
+            o = np.lexsort((c[:, 1], c[:, 0]))
+            R, c = R[o], c[o]
+            br = np.r_[0, np.nonzero(np.any(np.diff(c, axis=0) != 0, axis=1))[0] + 1, len(c)]
+            G = self._street_cells = {(int(c[i, 0]), int(c[i, 1])): R[i:j] for i, j in zip(br[:-1], br[1:])}
+        for x, y, z in P:
+            cx, cy = int(x // 12.0), int(y // 12.0)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    R = G.get((cx + dx, cy + dy))
+                    if R is not None and ((np.hypot(R[:, 0] - x, R[:, 1] - y) < R[:, 3] + 0.3) & (R[:, 2] + over > z)).any():
+                        return True
+        return False
+
+    def wire_span(self, a, b, h, offs, max_span):
+        """sagging wires from pole a to pole b (x, y, ground z), `h` m up, `offs` across the line; False if not drawn"""
+        span = math.hypot(b[0] - a[0], b[1] - a[1])
+        if span < 5 or span > max_span:
+            return False
+        yaw = math.atan2(b[1] - a[1], b[0] - a[0])
+        px_, py_ = -math.sin(yaw), math.cos(yaw)
+        sag = min(0.00025 * span * span + 0.15, 0.025 * span, 3.8)      # (22 kV: ~0.5 m at 40 m, ~2.5 m at 100 m)
+        if self.wire_blocked([(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t,
+                               (a[2] + h) * (1 - t) + (b[2] + h) * t - 4 * sag * t * (1 - t)) for t in np.linspace(0, 1, max(17, int(span / 1.5)))]):
+            self.notes["wire_spans_under_a_deck_dropped"] = self.notes.get("wire_spans_under_a_deck_dropped", 0) + 1
+            return False
+        for off in offs:
+            pts = []
+            for t in np.linspace(0, 1, 9):
+                pts.append((a[0] + (b[0] - a[0]) * t + px_ * off, a[1] + (b[1] - a[1]) * t + py_ * off,
+                            (a[2] + h) * (1 - t) + (b[2] + h) * t - 4 * sag * t * (1 - t)))
+            self.g.tube("det_wire", pts, 0.012, sides=3)
+        return True
+
+    def mly_pole(self, x, y, yaw):
+        """a Mapillary utility pole: kept back, joined into lines at the end (mly_pole_lines)"""
+        if not hasattr(self, "_mly_poles"):
+            self._mly_poles = []
+        self._mly_poles.append((float(x), float(y), float(yaw)))
+
+    def mly_pole_lines(self):
+        """v101: the Mapillary utility poles used to stand alone, each with a cross arm and no wire (the driver: "the
+        power poles are still not joined up"). Now they are joined: each pole to its nearest pole ahead and behind
+        along its road (same side, 18-95 m, within 35 degrees of the road), chain ends to a near OSM pole the same way;
+        a pole that joins nothing is left out (a lone detection, often a lamp post or a sign post). Poles within 12 m
+        of an OSM pole are the OSM pole."""
+        Q = getattr(self, "_mly_poles", [])
+        if not Q:
+            return
+        osm = np.array([(p[0], p[1]) for p in getattr(self, "_pw_at", {}).values()]) if getattr(self, "_pw_at", None) else np.zeros((0, 2))
+        osm_z = [p for p in getattr(self, "_pw_at", {}).values()] if getattr(self, "_pw_at", None) else []
+        keep = []
+        for x, y, yaw in Q:
+            if len(osm) and np.min(np.hypot(osm[:, 0] - x, osm[:, 1] - y)) < 12.0:
+                continue
+            q_ = self.out_of_buildings(x, y)                          # (never inside a house)
+            if q_ is None:
+                continue
+            x, y = q_
+            keep.append((x, y, yaw))
+        # the same pole seen from several photos (the detections scatter 5-15 m): one pole at their mean
+        grp, used_ = [], [False] * len(keep)
+        for i in range(len(keep)):
+            if used_[i]:
+                continue
+            m_ = [j for j in range(i, len(keep)) if not used_[j] and math.hypot(keep[j][0] - keep[i][0], keep[j][1] - keep[i][1]) < 12.0]
+            for j in m_:
+                used_[j] = True
+            grp.append((float(np.mean([keep[j][0] for j in m_])), float(np.mean([keep[j][1] for j in m_])), keep[i][2]))
+        n_g = len(grp)
+        grp = [q for q in grp if not self.in_median(*self.off_asphalt(q[0], q[1], 1.5))]      # (before they are joined)
+        self.notes["mly_poles_in_a_median_dropped"] = n_g - len(grp)
+        keep = grp
+        if not keep:
+            return
+        K_ = np.array([(q[0], q[1]) for q in keep])
+        T_ = np.array([(math.cos(q[2]), math.sin(q[2])) for q in keep])
+        links = [[None, None] for _ in keep]                         # (ahead, behind) along the road's direction
+        cosmax = math.cos(math.radians(35.0))
+        for i in range(len(keep)):
+            d = K_ - K_[i]
+            L = np.hypot(d[:, 0], d[:, 1])
+            al = (d @ T_[i]) / np.maximum(L, 1e-9)
+            for slot, sgn in ((0, 1.0), (1, -1.0)):
+                c = np.nonzero((L > 18.0) & (L < 95.0) & (al * sgn > cosmax))[0]
+                if len(c):
+                    links[i][slot] = int(c[np.argmin(L[c])])
+        pairs = set()
+        for i, (f_, b_) in enumerate(links):
+            for j in (f_, b_):
+                if j is not None and i in links[j]:                     # both agree: a real neighbour
+                    pairs.add((min(i, j), max(i, j)))
+        deg = np.zeros(len(keep), int)
+        for i, j in pairs:
+            deg[i] += 1
+            deg[j] += 1
+        # chain ends: to a near OSM pole along the road
+        to_osm = []
+        for i in np.nonzero(deg == 1)[0]:
+            if not len(osm):
+                break
+            d = osm - K_[i]
+            L = np.hypot(d[:, 0], d[:, 1])
+            al = np.abs(d @ T_[i]) / np.maximum(L, 1e-9)
+            c = np.nonzero((L > 18.0) & (L < 95.0) & (al > cosmax))[0]
+            if len(c):
+                to_osm.append((int(i), int(c[np.argmin(L[c])])))
+        used = deg > 0
+        Z = {}
+        n_p = n_s = 0
+        for i in np.nonzero(used)[0]:
+            x, y, yaw = keep[i]
+            qx, qy = self.off_asphalt(x, y, 1.5)
+            Z[i] = (qx, qy, float(self.ground(qx, qy)))
+            self.pole(Z[i], yaw)
+            n_p += 1
+        for i, j in sorted(pairs):
+            n_s += bool(self.wire_span(Z[i], Z[j], 8.55, (-0.7, 0.0, 0.7), 120.0))
+        for i, k in to_osm:
+            n_s += bool(self.wire_span(Z[i], osm_z[k], 8.55, (-0.7, 0.0, 0.7), 120.0))
+        self.notes["mly_poles_joined"] = n_p
+        self.notes["mly_pole_spans"] = n_s
+        self.notes["mly_poles_alone_left_out"] = int(len(keep) - n_p)
 
     def pole(self, p, yaw):
         x, y, z = p
+        if not self.post_room(x, y, 9.4) or self.wire_blocked([(x, y, z + 7.0)]):           # (v101: none through a bridge, none on a road)
+            self.notes["poles_under_a_deck_dropped"] = self.notes.get("poles_under_a_deck_dropped", 0) + 1
+            return
         self.pole_xy.append((x, y))
         self.g.box("det_concrete", (x, y, z - 0.6), (0.26, 0.2, 9.4), yaw=yaw + math.pi / 2, tile=2.7)
         # cross arm perpendicular to the line, three insulators
@@ -1467,12 +1952,17 @@ class DetailBuilder:
                 px, py = self.off_asphalt(px, py, 1.0)                # (nor on a side street or a cycle path)
             z = self.ground(px, py)
             if value.startswith("object--support--utility-pole"):
-                if len(poles) and np.min(np.hypot(poles[:, 0] - px, poles[:, 1] - py)) < 12.0:
-                    continue                                          # already there from OSM
-                self.g.box("det_concrete", (px, py, z - 0.6), (0.26, 0.2, 9.4), yaw=yaw, tile=2.7)
-                self.g.box("det_metal", (px, py, z + 8.25), (1.7, 0.08, 0.1), yaw=yaw, uv_full=True)
+                self.mly_pole(px, py, yaw)                            # (joined into lines at the end)
                 nb["pole"] += 1
             elif value.startswith("object--street-light"):
+                q_ = self.out_of_buildings(px, py)                    # v101: never inside a house
+                if q_ is None:
+                    self.notes["mly_in_building_dropped"] = self.notes.get("mly_in_building_dropped", 0) + 1
+                    continue
+                px, py = q_
+                if not self.lamp_room(px, py):
+                    continue
+                z = self.ground(px, py)
                 vx, vy = self.cx[i] - px, self.cy[i] - py
                 L = math.hypot(vx, vy) or 1.0
                 vx, vy = vx / L, vy / L
@@ -1517,6 +2007,10 @@ class DetailBuilder:
                 if key.startswith("chev"):
                     back = "det_sg_chev_" + ("r" if key.endswith("l") else "l")
                     sign_keys.add(back[7:])
+                k = self.board_spot("det_sg_" + key, k, lat, face, w_)
+                if k is None:
+                    self.notes["mly_signs_on_others_dropped"] = self.notes.get("mly_signs_on_others_dropped", 0) + 1
+                    continue
                 self.board("det_sg_" + key, back, k, lat, face, w_, h_, zb_, posts=1)
                 sign_keys.add(key)
                 nb["sign"] += 1
@@ -1540,13 +2034,17 @@ class DetailBuilder:
             sd = 1.0 if (px - cx) * nx + (py - cy) * ny >= 0 else -1.0
             yaw = math.atan2(ty, tx)
             if v.startswith("object--support--utility-pole"):
-                qx, qy = self.off_asphalt(px, py, 1.5)
-                z = self.ground(qx, qy)
-                self.g.box("det_concrete", (qx, qy, z - 0.6), (0.26, 0.2, 9.4), yaw=yaw, tile=2.7)
-                self.g.box("det_metal", (qx, qy, z + 8.25), (1.7, 0.08, 0.1), yaw=yaw, uv_full=True)
+                self.mly_pole(px, py, yaw)                            # (joined into lines at the end)
                 n["pole"] += 1
             elif v.startswith("object--street-light"):
                 qx, qy = self.off_asphalt(px, py, 1.2)
+                q_ = self.out_of_buildings(qx, qy)                    # v101: never inside a house
+                if q_ is None:
+                    self.notes["mly_in_building_dropped"] = self.notes.get("mly_in_building_dropped", 0) + 1
+                    continue
+                qx, qy = q_
+                if not self.lamp_room(qx, qy):
+                    continue
                 z = self.ground(qx, qy)
                 vx, vy = -nx * sd, -ny * sd
                 self.g.box("det_metal", (qx, qy, z - 0.4), (0.14, 0.14, 7.0), uv_full=True)
@@ -1666,7 +2164,8 @@ class DetailBuilder:
         L = np.r_[0, np.cumsum(np.hypot(np.diff(xs), np.diff(ys)))]
         for k in range(len(xs)):
             for s in (-1, 1):
-                V.append((xs[k] + nrm[k, 0] * half * s, ys[k] + nrm[k, 1] * half * s, z[k]))
+                qx_, qy_ = xs[k] + nrm[k, 0] * half * s, ys[k] + nrm[k, 1] * half * s
+                V.append((qx_, qy_, z[k] - (0.14 if not paved and self.over_road(qx_, qy_) else 0.0)))
                 UV.append(((s + 1) / 2 * width / (2.52 if paved else 6.0), L[k] / (12.0 if paved else 6.0)))
         F = []
         for k in range(len(xs) - 1):
@@ -1758,11 +2257,16 @@ class DetailBuilder:
         hw = np.array([self.hw_at(i) for i in range(n)]) - 0.3
         nxt = np.r_[np.arange(1, n), 0]
         seg = np.hypot(self.cx[nxt] - self.cx, self.cy[nxt] - self.cy)
+        # v101: not the loop's own bridge spans (+ 4 samples at their ends): their girders, piers and abutments were cut
+        keep_ = np.ones(n, bool)
+        for d_ in ((self.c.get("streets") or {}).get("loop_decks") or ()):
+            keep_[(np.asarray(d_["span"], int)[:, None] + np.arange(-4, 5)[None]).ravel() % n] = False
+        hw = np.where(keep_, hw, 0.0)
         for f in np.arange(0, 1, 1.0 / max(1, int(np.ceil(seg.max())))):
             X = self.cx + (self.cx[nxt] - self.cx) * f
             Y = self.cy + (self.cy[nxt] - self.cy) * f
             Z = self.cz + (self.cz[nxt] - self.cz) * f
-            add(X, Y, Z, self.tx, self.ty, hw)
+            add(X[keep_], Y[keep_], Z[keep_], self.tx[keep_], self.ty[keep_], hw[keep_])
         if self.S is not None and self.S["ways"]:
             zb = float(self.c.get("base", 0.0))
             for w in self.S["ways"]:
@@ -1888,9 +2392,23 @@ class DetailBuilder:
                 kk = (np.floor(cen[:, 0]).astype(np.int64) + 2 ** 20) * 2 ** 21 + (np.floor(cen[:, 1]).astype(np.int64) + 2 ** 20)
                 pos = np.clip(np.searchsorted(road_k, kk), 0, len(road_k) - 1)
                 on = road_k[pos] == kk
-                if on.any():
-                    zmin = V[F][:, :, 2].min(axis=1)
-                    bad = on & (zmin < road_z[pos] + 3.8)
+                bad = on & (V[F][:, :, 2].min(axis=1) < road_z[pos] + 3.8)
+                # v101: a guardrail's or fence's 4 m piece whose middle is beside the road but whose end hangs over a lane
+                if mat.startswith(("det_metal", "det_wood", "det_fence", "det_delineator")):
+                    T_ = V[F]
+                    hang_ = np.zeros(len(F), bool)
+                    i_ = np.nonzero(~bad & (np.ptp(T_[:, :, :2], axis=1).max(1) > 1.2) & (np.ptp(T_[:, :, 2], axis=1) < 2.5))[0]
+                    for u_, v_ in ((0.9, 0.05), (0.05, 0.9), (0.05, 0.05), (0.48, 0.48), (0.48, 0.04), (0.04, 0.48), (0.7, 0.2), (0.2, 0.7), (0.2, 0.1)):
+                        p_ = T_[i_, 0] * (1 - u_ - v_) + T_[i_, 1] * u_ + T_[i_, 2] * v_
+                        kk_ = (np.floor(p_[:, 0]).astype(np.int64) + 2 ** 20) * 2 ** 21 + (np.floor(p_[:, 1]).astype(np.int64) + 2 ** 20)
+                        po_ = np.clip(np.searchsorted(road_k, kk_), 0, len(road_k) - 1)
+                        in_ = (road_k[po_] == kk_) & (p_[:, 2] < road_z[po_] + 3.8) & (p_[:, 2] > road_z[po_] - 0.3)
+                        for nb_ in (1, -1, 2 ** 21, -2 ** 21) if mat.startswith("det_metal") else ():      # (a metre in from the edge: a rail along the edge stays whole)
+                            in_ &= road_k[np.clip(np.searchsorted(road_k, kk_ + nb_), 0, len(road_k) - 1)] == kk_ + nb_
+                        hang_[i_] |= in_
+                    for q_ in np.nonzero(hang_)[0]:                 # (the rail in a narrow median has both lanes' cells round it)
+                        bad[q_] = not self.in_median(float(cen[q_, 0]), float(cen[q_, 1]))
+                if bad.any():
                     if mat in ("det_concrete", "det_lawn"):   # (a roundabout island's kerb stands on the ring's edge: most of it was cut, and spikes out of its lawn)
                         for rb in rbs_:
                             bad &= np.hypot(cen[:, 0] - rb["c"][0], cen[:, 1] - rb["c"][1]) > rb["r_in"] + 0.05
@@ -1954,7 +2472,7 @@ def collect(elements, to_local):
                 out["buildings"].append(dict(poly=L[:-1], tags=t, id=el["id"]))
             if t.get("landuse") == "residential" and closed:
                 out["residential"].append(L[:-1])
-            if t.get("power") in ("minor_line", "line"):
+            if t.get("power") == "minor_line" or (t.get("power") == "line" and not _hv(t)):
                 out["power"].append(L)
             if t.get("barrier") in ("fence", "wall", "hedge") and not closed:
                 out["fences"].append(L)
@@ -2103,6 +2621,7 @@ def build(ctx, elements, mly_feats=None):
             ST.deck(B, B.S, ctx["near_loop"])                 # road bridges over a street in a cutting
             import bridges_auto as BA_
             BA_.build(B, B.S, ctx.get("railway"))             # the decks from OSM, with their physics
+            BA_.loop_decks(B, ctx.get("streets") or {}, log=lambda *a_: print("[track]", *a_))   # v101: the loop over itself
             ST.median_rails(B, B.S)                           # dual carriageways: a guardrail down the median
             if ctx.get("survey_rails"):                        # the guardrails where they really stand (survey)
                 ST.survey_guardrails(B, B.S, ctx["survey_rails"])
@@ -2229,20 +2748,21 @@ def build(ctx, elements, mly_feats=None):
             L_ = np.c_[np.ravel(xx_), np.ravel(yy_)]
             if tuple(np.round(L_[0]).astype(int)) in have_:
                 continue
-            if t_.get("power") == "line" and t_.get("voltage") and float(str(t_["voltage"]).split(";")[0] or 0) >= 100000:
+            if t_.get("power") == "line" and _hv(t_):
                 continue                                              # (the high-voltage lines are the pylons')
             extra_pw_.append(L_)
         if extra_pw_:
-            n0_ = (B.notes.get("power_poles", 0), B.notes.get("power_spans", 0))
             B.power_lines(extra_pw_)
-            B.notes["power_poles"] += n0_[0]
-            B.notes["power_spans"] += n0_[1]
     except Exception as e:  # noqa
         print("[track] open-world power lines skipped:", e)
     if mly_local:
         B.mapillary(mly_local)
     if ctx.get("mly_open") and B.S is not None:
         B.mapillary_open(ctx["mly_open"])
+    try:
+        B.mly_pole_lines()
+    except Exception as e:  # noqa
+        print("[track] mapillary pole lines skipped:", e)
     B.crosses_memorials(data["items"])
     B.fences(data["fences"])
     B.garden_trees(data["buildings"], data["tree_rows"], data["tree_nodes"], [b["poly"] for b in data["buildings"]])

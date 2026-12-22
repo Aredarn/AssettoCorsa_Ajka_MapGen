@@ -213,7 +213,7 @@ def classify(lu, cen, cdk, hw, verge):
 
 
 def crop_cards(lu, x, y, nx, ny, tx, ty, hw, step, kd_find, ground, verge, max_dist=45.0, every_m=2.0,
-               layers=(0.25, 0.95, 1.75, 2.7)):
+               layers=(0.25, 0.95, 1.75, 2.7), clear=()):
     """vertical alpha cards for the front rows of tall crops facing the road.
     Returns {card_key: (V, F, UV)}"""
     N = len(x)
@@ -226,6 +226,9 @@ def crop_cards(lu, x, y, nx, ny, tx, ty, hw, step, kd_find, ground, verge, max_d
         hits = []
         for i in idx:
             found = None
+            if any(math.hypot(x[i] - c_[0], y[i] - c_[1]) < c_[2] for c_ in clear):   # v101: a bridge's grass banks
+                hits.append(None)
+                continue
             for d in np.arange(hw + verge, hw + max_dist, 1.0):
                 px, py = x[i] + side * nx[i] * d, y[i] + side * ny[i] * d
                 c, f = sample(lu, px, py)
