@@ -33,11 +33,12 @@ if [ "$1" = a ]; then
     say "merge"; CHK merge 4000 $P -I merge_regions.py ajka_bakony_v102 out_ajka/ac_track out_bakony2/ac_track out_ajka_ext/ac_track out_papa/ac_track out_veszprem/ac_track > $V/merge.log 2>&1; grep -q "^merged 5" $V/merge.log || stop "merge, see $V/merge.log"
     for k in $OTH; do ln $V1/$k $W/_l.tmp && mv -f $W/_l.tmp $W/$k || stop "link $k"; done; md_other $W $V1
     A="$W/ajka_devecser_scenery.kn5 $W/ajka_ext_scenery.kn5 $W/bakony_region_scenery.kn5 $W/papa_region_scenery.kn5"
-    say "holes at veszprem's borders"; CHK patch 6500 $P bridges/v99/addpatch.py $W/_patch.tmp $W/$K $A > $V/patch.txt 2>&1; tail -3 $V/patch.txt; [ ! -f $W/_patch.tmp ] || mv -f $W/_patch.tmp $W/$K
     for n in 1 2; do
       say "void under the horizon, pass $n"; CHK rim 6500 $P bridges/v99/rim.py $V/rim_$n.npz $A $W/$K >> $V/patch.txt 2>&1 || stop "rim $n, see $V/patch.txt"
       CHK rimpatch 6500 $P bridges/v99/rimpatch.py $W/_rim.tmp $W/$K $V/rim_$n.npz $A $W/$K >> $V/patch.txt 2>&1; [ ! -f $W/_rim.tmp ] || mv -f $W/_rim.tmp $W/$K      # (into veszprem's own kn5, v101 used papa's)
-    done; md_other $W $V1; date > $V/ok_merge
+    done
+    say "holes at veszprem's borders"; CHK patch 6500 $P -X utf8 $V/addpatch_lm.py $W/_patch.tmp $W/$K $A > $V/patch_lm.txt 2>&1 || stop "addpatch_lm, see $V/patch_lm.txt"; [ ! -f $W/_patch.tmp ] || mv -f $W/_patch.tmp $W/$K
+    say "$(tail -4 $V/patch_lm.txt | tr '\n' ' ' | cut -c1-300)"; md_other $W $V1; date > $V/ok_merge
   fi
   if [ ! -f $V/ok_finish ]; then
     take() { [ -f $W/_s/$K ] && mv -f $W/_s/$K $W/$K; rm -f $W/_s/*.kn5 $W/_s/holefill.json; rmdir $W/_s; }      # (only veszprem's: the others had theirs in v101)

@@ -14,6 +14,13 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 HERE = os.path.dirname(os.path.abspath(__file__))
 PH = os.path.join(HERE, "assets", "polyhaven")
 TEX = os.path.join(HERE, "textures")
+
+
+def busstation_text():
+    """the town on the bus station: Ajka's said "Zirc" in every map up to v102"""
+    import trackcfg as TC
+    return {"ajka": "Ajka", "ajka_ext": "Ajka", "papa": "Pápa", "veszprem": "Veszprém"}.get(TC.NAME, "Zirc") + ", autóbusz-állomás"
+
 FONT_BOLD = r"C:/Windows/Fonts/arialbd.ttf"
 FONT = r"C:/Windows/Fonts/arial.ttf"
 
@@ -394,7 +401,7 @@ def make_landmark_textures(shop_names=()):
     # bufe sign, bus station sign, fuel canopy band
     _text_band(os.path.join(TEX, "det_sign_bufe_diff.png"), "SZERPENTIN BÜFÉ", (120, 72, 36), (250, 236, 200),
                border=(70, 40, 18))
-    _text_band(os.path.join(TEX, "det_sign_busstation_diff.png"), "Zirc, autóbusz-állomás", (0, 82, 160),
+    _text_band(os.path.join(TEX, "det_sign_busstation_diff.png"), busstation_text(), (0, 82, 160),
                (250, 250, 250), border=(245, 245, 245))
     _text_band(os.path.join(TEX, "det_fuel_band_diff.png"), "", (236, 236, 236), (0, 0, 0),
                underline=[(30, 120, 60), (30, 120, 60)])

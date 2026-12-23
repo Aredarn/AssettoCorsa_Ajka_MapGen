@@ -719,6 +719,8 @@ def _rail(B, S, P, out, z=None):
 
 def _rail_run(B, P, out, z=None):
     g = B.g
+    if getattr(B, "rails_put", None) is not None:          # (rails.py: nothing twice at one place)
+        B.rails_put.append(np.asarray(P, float))
     if z is None:                                          # (z: the road's own heights)
         z = np.array([max(B.ground(*p), B.ground(*(p - o * 0.4))) for p, o in zip(P, out)])
     ker = np.array([.25, .5, .25])

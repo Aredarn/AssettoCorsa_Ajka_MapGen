@@ -1,0 +1,3 @@
+p='bridges/v103/LISTA.md'; s=open(p,encoding='utf8').read(); i=s.index('- Pápa határa:'); j=s.index('\n',i)
+s=s[:i]+"- Pápa határa: KÉSZ 08:40 (6 lyuk, 3459 m2, 0 cella lóg ki; 311 mp, legfeljebb 2230 MB). A lánc foltozása (addpatch_lm.py) pápát üresnek olvasta (v102-es kivétel), az első javított próba 6149 MB-nál elfogyott (a Veszprém köré tett foltok is határnak számítottak); most a foltok csak talajnak számítanak ('#rim'). Külön futás volt: papafix.sh, papafix.txt.\n- Utak melletti kis lyukak (holefill): 128 befoltozva (543 m2), 81 maradt (186 m2); 2 óra 1 perc."+s[j:]
+open(p,'w',encoding='utf8',newline='\n').write(s)

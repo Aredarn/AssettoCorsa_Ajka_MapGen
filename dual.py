@@ -256,6 +256,14 @@ def corridors():
                 P = np.array(c["P"])
                 _C.append(dict(P=P, n=_normal(P), L=_arc(P), sep=np.array(c["sep"]), z=np.array(c["z"]), ring_road=True,
                                ways={int(k): float(v) for k, v in c["ways"].items()}, meet=c["meet"]))
+        # a region's own divided roads (the Balaton map: dual_bal_fured.json, the form of dual.json); after the shared ones, so that
+        # the numbers in dual_clear.json stay
+        f3 = os.path.join(HERE, "cache_shared", "dual_%s.json" % os.environ.get("TRACK", "-"))
+        if os.path.exists(f3):
+            for c in json.load(open(f3)):
+                P = np.array(c["P"])
+                _C.append(dict(P=P, n=_normal(P), L=_arc(P), sep=np.array(c["sep"]), z=np.array(c["z"]),
+                               ways={int(k): float(v) for k, v in c["ways"].items()}, meet=c["meet"]))
         # v101: a road under a dual carriageway's bridge needs it this much higher than the elevation model has it
         # (cache_shared/dual_clear.json: corridor, arc s, dz, half length r; a smooth hump, the same in every region)
         fc = os.path.join(os.path.dirname(FILE), "dual_clear.json")

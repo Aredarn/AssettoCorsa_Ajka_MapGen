@@ -1,0 +1,16 @@
+p='mainroads.py'; s=open(p,encoding='utf8').read()
+a='''        dn = np.abs(sl[:, None] - sl[kn][None])
+        jn = dn.argmin(1)
+        f = np.clip(1.0 - dn.min(1) / 40.0, 0.0, 1.0)
+        c_ = np.where(np.isfinite(cor), cor, cor[kn][jn] * f * f * (3.0 - 2.0 * f))
+'''; assert s.count(a)==1
+s=s.replace(a,'''        hi = np.clip(np.searchsorted(kn, np.arange(len(P))), 0, len(kn) - 1)
+        lo = np.clip(np.searchsorted(kn, np.arange(len(P)), "right") - 1, 0, len(kn) - 1)
+        da, db = np.abs(sl - sl[kn[lo]]), np.abs(sl[kn[hi]] - sl)
+        fa, fb = (np.clip(1.0 - d_ / 40.0, 0.0, 1.0) for d_ in (da, db))
+        fa, fb = fa * fa * (3.0 - 2.0 * fa), fb * fb * (3.0 - 2.0 * fb)
+        ca, cb = cor[kn[lo]], cor[kn[hi]]
+        c_ = np.where(lo == hi, ca * fa, np.where(da + db < 80.0, (ca * db + cb * da) / np.maximum(da + db, 1e-9), ca * fa + cb * fb))
+        c_ = np.where(np.isfinite(cor), cor, c_)
+''')
+open(p,'w',encoding='utf8',newline='').write(s)

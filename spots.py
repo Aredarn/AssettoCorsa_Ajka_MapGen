@@ -87,8 +87,15 @@ def on_path(o, T):
     P = np.array(o["P"]); L = np.hypot(*np.diff(P, axis=0).T).sum(); D = []
     g = 130.0; f = g + 402.3 if o["kind"] == "drag" else L - 25.0
     if o["kind"] == "drag": g = 140.0; f = g + 402.3          # past the bend off the main road
+    def mid(s):                                              # the road's middle beside the stored line (v103 moved some lines by a metre or two)
+        p, t = sample(P, s); n = np.array([-t[1], t[0]]); v = np.arange(-9, 9.01, 0.25); k = np.array([not np.isnan(height(T, p + n * q)) for q in v])
+        if not k.any(): return 0.0
+        i = int(np.argmin(np.where(k, np.abs(v), 99))); a = b = i
+        while a > 0 and k[a - 1]: a -= 1
+        while b < len(v) - 1 and k[b + 1]: b += 1
+        return 0.0 if v[a] <= -2.4 and v[b] >= 2.4 else float((v[a] + v[b]) / 2)
     def at(nm, s, lat):
-        p, t = sample(P, s); p = p + np.array([-t[1], t[0]]) * lat; z = height(T, p)
+        p, t = sample(P, s); lat += mid(s); p = p + np.array([-t[1], t[0]]) * lat; z = height(T, p)
         if np.isnan(z) and "START" not in nm.replace("AB_START", "") and "PIT" not in nm:
             z = height(T, sample(P, s)[0])                   # a gate post may stand beside the road
         if np.isnan(z): bad.append(nm)
@@ -101,7 +108,7 @@ def on_path(o, T):
         else: s, lat = g - 8 - 8 * k, 1.4 if k % 2 == 0 else -1.4
         at("AC_START_%d" % k, s, lat)
         at("AC_PIT_%d" % k, g - 12 - 8 * k if o["kind"] != "drag" else g - 56 - 6 * k, -lat if o["kind"] != "drag" else lat)
-    return D, bad, sample(P, g)[0]
+    p, t = sample(P, g); return D, bad, p + np.array([-t[1], t[0]]) * mid(g)
 
 
 def on_lot(o, T, O, gates):

@@ -27,6 +27,11 @@ def _cells(P):
 
 
 def _has(s, q):
+    if isinstance(s, tuple):                                 # in any of several lists (only whether, not where)
+        h = _has(s[0], q)[0]
+        for k in s[1:]:
+            h = h | _has(k, q)[0]
+        return h, None
     if not len(s):
         return np.zeros(len(q), bool), np.zeros(len(q), np.int64)
     p = np.minimum(np.searchsorted(s, q), len(s) - 1)
@@ -207,11 +212,13 @@ def patch(records, paths, name, log=print):
     kf, zf = _raster(np.concatenate(far)) if sum(map(len, far)) else _low([])
     kb, zb = _raster(np.concatenate(T)) if sum(map(len, T)) else _low([])
     ka, za = _raster(np.concatenate([t[_box(t, wide)] for t in own]))
+    del T, far, own                                          # (v103: Veszprem's border zone filled the memory)
     kk, zz = _low([(ka, za), (kb, zb)])
+    del ka, za, kb, zb
     # holes in the near ground, and those where not even the distant hills' surface is left (v98: the sky showed
     # through beside the fields, where one region's ground ends at the other's backdrop)
     hole, n_, area, big = _holes(N, kk)
-    h2, n2, _, _ = _holes(N, np.union1d(kk, kf)) if len(kf) else ([], 0, 0, 0)
+    h2, n2, _, _ = _holes(N, (kk, kf)) if len(kf) else ([], 0, 0, 0)
     new = set(h2) - set(hole)
     if new:
         log("seam fill: %.0f m2 more towards the distant hills" % (len(new) * G * G))

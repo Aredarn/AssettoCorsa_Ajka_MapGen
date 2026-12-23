@@ -320,8 +320,13 @@ if NAME == "veszprem":                              # v100: the new region, buil
 if NAME in TRACKS:                                  # v100: the corridors of the last roads (ajka_ext, bakony2)
     import v100_extra
     v100_extra.apply(NAME, TRACKS[NAME])
+if NAME not in TRACKS and os.path.exists(os.path.join(HERE, NAME + "_cfg.py")):          # a region with a file of its own (the Balaton map: bal_west ...)
+    TRACKS[NAME] = dict(__import__(NAME + "_cfg").ENTRY)
 if NAME not in TRACKS:
     raise SystemExit("unknown TRACK %r (have: %s)" % (NAME, ", ".join(TRACKS)))
+if NAME in ("ajka", "ajka_ext", "bakony2", "papa"):                    # v103: v102's rules for main roads and signs, photo heights, rails, paint everywhere
+    TRACKS[NAME].setdefault("main_roads", True)
+    TRACKS[NAME].setdefault("sign_plan", True)
 T = TRACKS[NAME]
 if NAME in ("ajka", "bakony2", "ajka_ext", "papa", "veszprem"):          # v91: the real fuel stations of this region (fuel.py)
     T["fuel_stations"] = NAME

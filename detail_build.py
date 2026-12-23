@@ -291,6 +291,16 @@ class DetailBuilder:
             d = min(d, self.sidx.edge_dist(px, py) + self.hw)
         return d
 
+    def wall_seen(self, p0, p1, d):
+        """does a road run within some 40 m in front of this wall (d: along it, the outside on its right)"""
+        m, n = (np.asarray(p0, float) + np.asarray(p1, float)) / 2, np.array([d[1], -d[0]], float)
+        for q, r in ((8.0, 7.0), (20.0, 10.0), (34.0, 10.0)):
+            for s in (-0.6, 0.0, 0.6):
+                p = m + n * q + np.asarray(d, float) * s * q
+                if self.road_dist(float(p[0]), float(p[1])) - self.hw < r:
+                    return True
+        return False
+
     def road_frame(self, px, py):
         """(cx, cy, tx, ty, nx, ny, hw) of the nearest road: the loop or a side street"""
         i, d = self.nearest(px, py)
@@ -961,7 +971,10 @@ class DetailBuilder:
                 BD.church_wall(A_, p0, d, L, floor, top, dmin < 150.0)
                 continue
             n_fl = max(1, int(round((top - floor) / 2.9)))
-            BD.house_wall(A_, sty_, p0, d, L, floor, top, n_fl, i == door_edge, near_, mid_, r2_)
+            # v103: sills and lintels only on walls that face a road; a quarter of all house points were on walls nobody drives past
+            see_ = near_ and (i == door_edge or self.wall_seen(p0, p1, d))
+            self.notes["walls_seen" if see_ else "walls_plain"] = self.notes.get("walls_seen" if see_ else "walls_plain", 0) + 1
+            BD.house_wall(A_, sty_, p0, d, L, floor, top, n_fl, i == door_edge, see_, mid_, r2_)
 
         # roof over the oriented rectangle
         c, a, b, th = min_rect(P)
@@ -1580,6 +1593,16 @@ class DetailBuilder:
         dth = np.arctan2(np.roll(tx, -3) * ty - np.roll(ty, -3) * tx, np.roll(tx, -3) * tx + np.roll(ty, -3) * ty)
         curv = -dth / (3 * step)
         stream = np.zeros((self.N, 2), bool)
+        bank_, none_ = np.zeros(self.N, bool), np.zeros(self.N, bool)
+        import mainroads as MRg_
+        if MRg_.on():                                          # v103: a road the photos have well above the ground model; no rail where photos show none
+            import rails as RL_
+            import road_heights as RH_
+            bank_ = RH_.dz_line(np.c_[self.cx, self.cy])[0] > 2.0
+            nn_ = RL_._Near(22.0)
+            nn_.add(RL_.load()["none"])
+            none_[::4] = nn_.hit(np.c_[self.cx, self.cy][::4])
+            none_ |= np.roll(none_, 1) | np.roll(none_, 2) | np.roll(none_, 3)
         for i in check:
             for si, side in enumerate((-1, 1)):
                 lat = side * (self.hw + 4.5)
@@ -1600,6 +1623,10 @@ class DetailBuilder:
                 tw = bool(self.c.get("twisty")[i]) if self.c.get("twisty") is not None else False
                 flag[i] = (drop[i, si] > 2.0 or (outside and drop[i, si] > 1.2) or stream[i, si]
                            or (tight and not vill) or (tw and not vill and drop[i, si] > 0.5))
+                if bank_[i] and drop[i, si] > 0.6:
+                    flag[i] = True
+                elif none_[i] and drop[i, si] < 3.0:
+                    flag[i] = False
                 n_stream += int(stream[i, si])
             # spread to neighbours and keep runs longer than 30 m
             idx = np.where(flag)[0]
@@ -2716,7 +2743,11 @@ def build(ctx, elements, mly_feats=None):
             BA_.build(B, B.S, ctx.get("railway"))             # the decks from OSM, with their physics
             BA_.loop_decks(B, ctx.get("streets") or {}, log=lambda *a_: print("[track]", *a_))   # v101: the loop over itself
             ST.median_rails(B, B.S)                           # dual carriageways: a guardrail down the median
-            if ctx.get("survey_rails"):                        # the guardrails where they really stand (survey)
+            import mainroads as MRg_
+            if MRg_.on():                                      # v103: measured rails AND the rules (rails.py)
+                import rails as RL_
+                RL_.build(B, B.S)
+            elif ctx.get("survey_rails"):                      # the guardrails where they really stand (survey)
                 ST.survey_guardrails(B, B.S, ctx["survey_rails"])
             else:
                 ST.country_guardrails(B, B.S)                 # bends and embankments of the country roads

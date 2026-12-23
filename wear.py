@@ -24,6 +24,9 @@ def is_back(w):
         return False                            # (gravel tracks: no asphalt patches or potholes)
     if w.get("touge"):
         return w["w"] < 4.7                     # the narrow forestry road; the Csinger roads stay even
+    import paint_plan as PP                     # v103: the unpainted numbered roads too, and what OSM calls rough; new asphalt stays new
+    if PP.on() and w["cls"] not in ("service", "living_street"):
+        return PP.worn(w)
     return w["cls"] in BACK
 
 
@@ -47,6 +50,8 @@ def potholes(S, L, log=print):
         if Lw[-1] < 30.0:
             continue
         gap = 55.0 if w["cls"] == "service" else 120.0 if w.get("touge") else 75.0
+        if w["cls"] not in BACK:
+            gap = 220.0                         # (v103: a numbered back road: few potholes)
         s = rng.exponential(gap) + 12.0
         half = w["w"] / 2
         while s < Lw[-1] - 12.0:

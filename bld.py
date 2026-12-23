@@ -165,7 +165,7 @@ def house_wall(A, st, p0, d, L, floor, top, n_fl, front, near, mid, r):
             fr.q(A, c, t - w / 2, t + w / 2, zb, zb + h, .03, _lit(r))
             if near and fl < 3:
                 fr.box(A, st["sill"], t - w / 2 - .07, t + w / 2 + .07, 0, .13, zb - .06, zb, "ft")
-                fr.box(A, "white", t - w / 2 - .05, t + w / 2 + .05, 0, .07, zb + h - .02, zb + h + .1, "fb")
+                fr.box(A, "white", t - w / 2 - .05, t + w / 2 + .05, 0, .07, zb + h - .02, zb + h + .1, "f")
     if near and not front and r.random() < .16:
         t, z = L * r.uniform(.15, .85), floor + (n_fl - 1) * fh + 2.35
         fr.box(A, "steel", t - .4, t + .4, .05, .35, z, z + .5, "lrtb")

@@ -115,7 +115,7 @@ def main(src, out, only=None):
             for a in range(int((x - r) // TILE), int((x + r) // TILE) + 1):
                 for b in range(int((y - r) // TILE), int((y + r) // TILE) + 1):
                     tiles[a, b].append(k)
-            if rd:
+            if rd and os.environ.get("HOLE_ONLY", "") in os.path.basename(f):      # (HOLE_ONLY: only where this file has roads)
                 V = kn5r.xyz(A)
                 roads |= set(map(tuple, np.unique(np.floor(V[:, :2] / TILE).astype(int), axis=0).tolist()))
     if only:

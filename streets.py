@@ -44,6 +44,75 @@ AERIAL_SIGMA = 14.0           # m: reach of one measured centre-line offset in t
 AERIAL_MAX = 5.0              # m: larger offsets measured on the aerial photo are not trusted
 
 
+AERIAL_WEIGHT = dict(motorway=30.0, trunk=30.0, primary=30.0, secondary=20.0, tertiary=12.0, unclassified=4.0, residential=2.0)
+
+
+def _aerial_trend(geo, data, to_local, log=print):
+    """v103 (the user: "random S bends in straights"): the offset measured on the aerial photo jumps about by 2-3 m along a road (tree shadows, verges, parked
+    cars), and laid on the line point by point it bent straight roads. Only its slow part counts: whole roads strung together, features shorter than some
+    400 m left out; where nothing was measured it fades out over hundreds of metres. -> (points, shifts, weights)"""
+    import dual as DU
+    import road_heights as RH
+    W = {}
+    for i, e in geo.items():
+        t = e.get("tags") or {}
+        g = [p for p in e.get("geometry") or [] if p]
+        if t.get("highway") in CLASS and t.get("junction") not in ("roundabout", "circular") and len(g) >= 2:
+            X, Y = to_local(np.array([p["lon"] for p in g]), np.array([p["lat"] for p in g]))
+            P = np.c_[X, Y]
+            if np.hypot(*np.diff(P, axis=0).T).sum() > 1.0:
+                W[i] = (t, P)
+    MP, MD, MW, raw, left = [], [], [], [], []
+    for seq in RH._chains(W):
+        Ls, off, wgt, S0, a = [], [], [], [], 0.0
+        for i, r in seq:
+            P = W[i][1]
+            l_ = np.r_[0, np.cumsum(np.hypot(*np.diff(P, axis=0).T))]
+            m = data.get(str(i))
+            if m and m.get("prof"):
+                R = np.array(m["prof"], float)
+                if len(R) >= 3:
+                    o = R[:, 2]
+                    om = np.array([np.median(o[max(0, k - 2):k + 3]) for k in range(len(o))])
+                    ok = (np.abs(o - om) < 1.5) & (np.abs(om) <= AERIAL_MAX)
+                    s = R[ok, 0]
+                    S0.append(a + (l_[-1] - s if r else s))
+                    off.append(-om[ok] if r else om[ok])
+            Ls.append(P[::-1] if r else P)
+            a += l_[-1]
+        P = np.vstack(Ls)
+        P = P[np.r_[True, np.hypot(*np.diff(P, axis=0).T) > 0.05]]
+        L = np.r_[0, np.cumsum(np.hypot(*np.diff(P, axis=0).T))]
+        if not S0 or not sum(len(q) for q in S0) or L[-1] < 5.0:
+            continue
+        s, o = np.concatenate(S0), np.concatenate(off)
+        g = np.linspace(0, L[-1], max(3, int(L[-1] / 8.0) + 1))
+        ds = g[1] - g[0]
+        k = np.clip(np.round(s / ds).astype(int), 0, len(g) - 1)
+        y, w = np.zeros(len(g)), np.full(len(g), 0.02)
+        for q in np.unique(k):
+            y[q], w[q] = np.median(o[k == q]), 1.0
+        if L[-1] < 220.0 or len(g) < 8:
+            x = np.full(len(g), float(np.median(o)) * min(1.0, len(o) / 5.0))
+        else:
+            x = DU._smooth(y, w, 75.0, ds=ds)
+            for _ in range(4):
+                x = DU._smooth(y, w / (1.0 + ((y - x) / 0.8) ** 2), 75.0, ds=ds)
+        x = np.clip(x, -AERIAL_MAX, AERIAL_MAX)
+        Q = np.c_[np.interp(g, L, P[:, 0]), np.interp(g, L, P[:, 1])]
+        T = np.c_[np.interp(g + 6, L, P[:, 0]) - np.interp(g - 6, L, P[:, 0]), np.interp(g + 6, L, P[:, 1]) - np.interp(g - 6, L, P[:, 1])]
+        T /= np.maximum(np.linalg.norm(T, axis=1, keepdims=True), 1e-9)
+        MP.append(Q)
+        MD.append(np.c_[-T[:, 1], T[:, 0]] * x[:, None])
+        MW.append(np.full(len(g), AERIAL_WEIGHT.get(W[seq[0][0]][0]["highway"].replace("_link", ""), 1.0)))
+        raw.append(np.abs(o)); left.append(np.abs(x))
+    if not MP:
+        return None
+    log("open streets: aerial photo offsets as whole roads: %d roads, measured median %.1f m, used median %.1f m, at most %.1f m" % (
+        len(MP), float(np.median(np.concatenate(raw))), float(np.median(np.concatenate(left))), max(float(q.max()) for q in left)))
+    return np.vstack(MP), np.vstack(MD), np.concatenate(MW)
+
+
 def _aerial_fix(elements, to_local, log=print):
     """the street centre lines and carriageway widths measured on aerial photos (road_widths.py ->
     road_widths.json): the OSM lines lie up to 5 m beside the asphalt in places while the OSM houses fit the photo
@@ -86,6 +155,14 @@ def _aerial_fix(elements, to_local, log=print):
     if not MP:
         return None, widths
     MP, MD = np.vstack(MP), np.vstack(MD)
+    MW = np.ones(len(MP))
+    import mainroads as MR_
+    if MR_.on():
+        hw_ = {e["id"]: e for e in elements if e.get("type") == "way" and (e.get("tags") or {}).get("highway")}
+        r_ = _aerial_trend(hw_, data, to_local, log=log)
+        if r_ is None:
+            return None, widths
+        MP, MD, MW = r_
     cell = AERIAL_SIGMA * 2
     G = {}
     for k, (a, b) in enumerate(MP):
@@ -99,7 +176,7 @@ def _aerial_fix(elements, to_local, log=print):
                 continue
             ks = np.array(ks)
             r2 = ((MP[ks] - p) ** 2).sum(1)
-            w = np.exp(-0.5 * r2 / AERIAL_SIGMA ** 2)
+            w = np.exp(-0.5 * r2 / AERIAL_SIGMA ** 2) * MW[ks]
             out[j] = (w[:, None] * MD[ks]).sum(0) / (w.sum() + 0.35)
         return out
     log("open streets: aerial photo fix - %d centre-line offsets (median |%.1f| m), %d measured widths" % (
@@ -197,10 +274,15 @@ def side_paths(B, S, near_loop, kerb=0.12, strip=0.6):
         N = np.c_[-T[:, 1], T[:, 0]]
         A_, B_ = Qs + N * hw, Qs - N * hw
         zg = np.array([max(B.ground(float(a[0]), float(a[1])), B.ground(float(b[0]), float(b[1]))) for a, b in zip(A_, B_)])
+        # v103: over a smoothed upper line of the ground, not its every bump: the paths looked like a washboard (Veszprem, by the arena)
+        zg = np.max([np.pad(zg, 3, mode="edge")[k_:k_ + len(zg)] for k_ in range(7)], axis=0)
+        zg = np.convolve(np.pad(zg, 6, mode="edge"), ker, "valid")
         z = np.minimum(np.maximum(zs + kerb, zg + 0.03), zg + 0.2)      # (v101: not on a hump above the verge)
+        z = np.convolve(np.pad(z, 6, mode="edge"), ker, "valid")
         # gaps where the path crosses a street or the loop road (the crossing is the road itself)
         on_road = (NET.field_at(S, Qs) < 0.3) | (np.array([B.nearest(float(a), float(b))[1] for a, b in Qs]) < B.hw + 0.3)
         keep = ~on_road
+        # v103: det_asphalt's picture is 1 x 4 (2 m wide, 8 m long); laid 2 m long its light and dark patches were stripes across the path
         V, F, UV = [], [], []
         for j in range(len(Qs) - 1):
             if not (keep[j] and keep[j + 1]):
@@ -209,13 +291,16 @@ def side_paths(B, S, near_loop, kerb=0.12, strip=0.6):
             for jj in (j, j + 1):
                 for e, (pt) in enumerate((A_[jj], B_[jj])):
                     V.append((pt[0], pt[1], z[jj]))
-                    UV.append((e * sp["w"] / 2.0, s[jj] / 2.0))
+                    UV.append((e * sp["w"] / 2.0, s[jj] / 8.0))
                 for pt in (A_[jj], B_[jj]):                          # skirt down to the ground
                     V.append((pt[0], pt[1], z[jj] - kerb - 0.25))
-                    UV.append((0.0, s[jj] / 2.0))
-            # top: 0,1 (j) 4,5 (j+1); skirts: 2,3 (j) 6,7 (j+1)
-            F += [(b0, b0 + 1, b0 + 5), (b0, b0 + 5, b0 + 4)]
-            for f_ in ((b0, b0 + 4, b0 + 6), (b0, b0 + 6, b0 + 2), (b0 + 1, b0 + 3, b0 + 7), (b0 + 1, b0 + 7, b0 + 5)):
+                    UV.append((0.0, s[jj] / 8.0))
+                for pt in (A_[jj], B_[jj]):                          # (its upper edge has points of its own: the surface is not shaded round the corner)
+                    V.append((pt[0], pt[1], z[jj]))
+                    UV.append((0.0, s[jj] / 8.0 + 0.05))
+            # top: 0,1 (j) 6,7 (j+1); skirts: 2,3 (j) 8,9 (j+1) below, 4,5 (j) 10,11 (j+1) above
+            F += [(b0, b0 + 1, b0 + 7), (b0, b0 + 7, b0 + 6)]
+            for f_ in ((b0 + 4, b0 + 10, b0 + 8), (b0 + 4, b0 + 8, b0 + 2), (b0 + 5, b0 + 3, b0 + 9), (b0 + 5, b0 + 9, b0 + 11)):
                 F += [f_, (f_[0], f_[2], f_[1])]                   # the kerb faces: both sides
             km += float(s[j + 1] - s[j])
         if F:
@@ -589,6 +674,12 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
             g_ = [p for p in (e.get("geometry") or []) if p]
             if len(g_) >= 2:
                 Xd_, Yd_ = to_local(np.array([p["lon"] for p in g_]), np.array([p["lat"] for p in g_]))
+                import mainroads as MR_
+                if displace is not None and MR_.on():          # v103: the deck moves with the road it carries (it stood beside its line)
+                    Pd_ = np.c_[Xd_, Yd_]
+                    fd_ = np.clip((np.asarray(near_loop(Pd_)[1], float) - hw - 6.0) / 20.0, 0.0, 1.0)
+                    Pd_ = Pd_ + displace(Pd_) * (fd_ * fd_ * (3 - 2 * fd_))[:, None]
+                    Xd_, Yd_ = Pd_[:, 0], Pd_[:, 1]
                 deck_ways.append(dict(P=np.c_[Xd_, Yd_], id=int(e["id"]), w=_width(t, cls) if cls in CLASS else 4.5,
                                       **decks_[e["id"]]))
             continue
@@ -657,6 +748,7 @@ def prepare(elements, to_local, near_loop, hw, reach, log=print, roundabouts=(),
                                      service=t.get("service", "") if cls == "service" else "",
                                      bridge=t.get("bridge") not in (None, "no"),
                                      ref=str(t.get("ref", "")), ovt=str(t.get("overtaking", "")),
+                                     paint=str(t.get("lane_markings", "")), smooth=str(t.get("smoothness", "")), lanes_t=_int(t.get("lanes")),      # v103: paint_plan.py
                                      deck=auto_.get(int(e["id"])) if len(Q) >= len(P) - 1 else None))
                     n_m += float(np.hypot(*np.diff(Q, axis=0).T).sum())
             k = j + 1
@@ -2062,6 +2154,8 @@ def paint(B, S, near_loop, dash=3.0, gap=6.0):
         import roadnet as NETp
         import junctions as JN_
         line_own, _ = JN_.lines(S)
+    import paint_plan as PPL_
+    km_ = [0.0, 0.0, 0.0]
     for n, w in enumerate(S["ways"]):
         ring = bool(w.get("ring"))
         P = w["P"]
@@ -2078,6 +2172,10 @@ def paint(B, S, near_loop, dash=3.0, gap=6.0):
         if w.get("forest") or w.get("gravel"):
             continue                                       # forestry / gravel roads: no markings at all
         if not (ring or w["cls"] in MARKED or wide or tg_):
+            continue
+        lvl_ = PPL_.level(w) if PPL_.on() and not tg_ else 2   # v103: no lines where there are none in reality (paint_plan.py)
+        km_[lvl_] += Lw / 1000.0
+        if lvl_ == 0:
             continue
         dash_, gap_, solid_m = (dash, gap, 16.0) if (w["cls"] in MARKED or tg_) else (2.0, 4.0, 9.0)
         half = w["w"] / 2
@@ -2103,7 +2201,7 @@ def paint(B, S, near_loop, dash=3.0, gap=6.0):
                     if to_ and abs(S["ways"][n2_]["w"] / 2 - fl_[0]) < 0.01:
                         t_ = np.clip((s if e1_ == 0 else s[-1] - s) / fl_[1], 0.0, 1.0)
                         mid_ = np.where(t_ < 1.0, to_ * (1 - t_ * t_ * (3 - 2 * t_)), mid_)
-        lines = [] if wide and not lane and not tg_ and w["cls"] not in MARKED else [(-(half - 0.3), 0.15 if ring else 0.12, False), (half - 0.3, 0.15 if ring else 0.12, False)]
+        lines = [] if lvl_ == 1 or (wide and not lane and not tg_ and w["cls"] not in MARKED) else [(-(half - 0.3), 0.15 if ring else 0.12, False), (half - 0.3, 0.15 if ring else 0.12, False)]
         nl_ = int(w.get("lanes") or 0)
         nop = None
         if not ring and not w.get("oneway"):
@@ -2117,7 +2215,7 @@ def paint(B, S, near_loop, dash=3.0, gap=6.0):
             else:
                 lines.append((0.0, 0.12 if w["cls"] in MARKED or tg_ else 0.10, True))
                 nop = None
-                if w["cls"] in MARKED and not tg_ and not w.get("town") and not w.get("dual") and not w.get("gravel"):
+                if w["cls"] in MARKED and lvl_ == 2 and not tg_ and not w.get("town") and not w.get("dual") and not w.get("gravel"):
                     try:
                         nop = no_pass_mask(B, S, n, w, C, s, L, P)
                     except Exception as e_:
@@ -2253,6 +2351,8 @@ def paint(B, S, near_loop, dash=3.0, gap=6.0):
         B.notes["cycle_path_line_m"] = int(n_c)
         JN_.corners(B, S, near_loop)
     B.notes["street_marking_m"] = int(n_m)
+    if PPL_.on():
+        print("[track] painted lines: %.0f km of streets with none, %.0f km a centre line only, %.0f km all lines" % tuple(km_))
 
 
 def _rural_trees(B, S, w, n, near_loop, every=11.0):

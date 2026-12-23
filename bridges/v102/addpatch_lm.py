@@ -46,11 +46,28 @@ SL._low, SL._raster = _low, _raster
 # papa's kn5 holds v101's patches along the whole outer edge of Veszprem (rimpatch): as a neighbour it made all of the town a border zone (10 000 squares
 # instead of 3 000). It counts as ground that is there, not as a border: its first reading (the one that looks for the border) gives nothing
 import seam_fit as SF
-_km, _seen = SF.kn5_meshes, set()
+_km, _seen, MINE = SF.kn5_meshes, set(), sys.argv[2]
+
+
+# papa as the one being mended (v103): the patches rimpatch gave it all round Veszprem are ground, but no border of papa's: '<papa>#rim' in the list of the
+# others stands for them. RIM = the kn5 as papa's build left it (its mesh names are papa's own)
+import os
+RIM = os.environ.get('RIM'); OWN = {q[0] for q in _km(RIM)} if RIM else None
+
+
+class _Rim(str):                                              # the real name (new meshes must not get it again), but not ground to seam_fill._ground
+    def __contains__(self, k):
+        return k == 'FAR' or str.__contains__(self, k)
 
 
 def _meshes(path):
-    if 'papa_region' in path and path not in _seen:
+    if OWN and path.endswith('#rim'):
+        if path not in _seen:
+            _seen.add(path); return iter(())
+        return (q for q in _km(path[:-4]) if q[0] not in OWN)
+    if OWN and path == MINE:
+        return (q if q[0] in OWN else (_Rim(q[0]), 'rim_patch_elsewhere', q[2], q[3]) for q in _km(path))
+    if 'papa_region' in path and path != MINE and path not in _seen:          # (v103: not when papa itself is the one being mended)
         _seen.add(path); print('border zone without', path); return iter(())
     return _km(path)
 

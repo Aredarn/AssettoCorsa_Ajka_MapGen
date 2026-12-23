@@ -128,16 +128,161 @@ def _dips(s, d, bad, keepout, SIDE=SIDE):
     return hit, np.where(top > -1e8, top, d)
 
 
-def heights(S, mask, z, zfun, near_loop, hw, planes=(), rail=None, log=print):
+def _twins(ways, off, z, fixed, log=print):
+    """v103: the two directions of a street mapped as two one-way lines close together are ONE surface: they get one height (Balatonfured, road 71:
+    half a metre of step down the middle of the asphalt). dual.py's corridors have theirs already"""
+    N = [n for n, w in enumerate(ways) if w.get("oneway") and not w.get("ring") and not w.get("dual") and not w["cls"].endswith("_link") and w["cls"] in MAIN + ("unclassified", "residential") and len(w["P"]) > 2]
+    if len(N) < 2:
+        return z
+    P = np.vstack([np.asarray(ways[n]["P"], float) for n in N])
+    T = np.vstack([np.gradient(np.asarray(ways[n]["P"], float), axis=0) for n in N])
+    T /= np.maximum(np.hypot(*T.T), 1e-9)[:, None]
+    I = np.concatenate([np.arange(off[n], off[n + 1]) for n in N])
+    W = np.concatenate([np.full(len(ways[n]["P"]), ways[n]["w"] / 2) for n in N])
+    K = np.concatenate([np.full(len(ways[n]["P"]), k) for k, n in enumerate(N)])
+    nm = [ways[n].get("ref") or ways[n].get("name") or "" for n in N]
+    c = 20.0
+    G = {}
+    for k, (a, b) in enumerate(P):
+        G.setdefault((int(a // c), int(b // c)), []).append(k)
+    d = np.zeros(len(P))
+    hit = np.zeros(len(P), bool)
+    for k, (a, b) in enumerate(P):
+        if not nm[K[k]]:
+            continue
+        q = np.array([j for u in (-1, 0, 1) for v in (-1, 0, 1) for j in G.get((int(a // c) + u, int(b // c) + v), ()) if K[j] != K[k] and nm[K[j]] == nm[K[k]]])
+        if not len(q):
+            continue
+        q = q[(T[q] @ T[k]) < -0.8]
+        e = P[q] - P[k]
+        q = q[np.abs(e @ T[k]) < 3.0] if len(q) else q
+        if not len(q):
+            continue
+        g = np.hypot(*(P[q] - P[k]).T)
+        j = q[int(g.argmin())]
+        if 1.0 < g.min() < W[k] + W[j] + 4.0:                # (their asphalt meets, or only a narrow strip lies between)
+            d[k], hit[k] = 0.5 * (z[I[j]] - z[I[k]]), True
+    if not hit.any():
+        return z
+    z = z.copy()
+    big = 0.0
+    for k, n in enumerate(N):
+        m = K == k
+        if not hit[m].any():
+            continue
+        s = _arc(ways[n]["P"])
+        h, y = hit[m], d[m]
+        w = np.exp(-0.5 * ((s[:, None] - s[None]) / 12.0) ** 2) if len(s) < 1500 else None
+        if w is not None:                                    # past the end of the pair the difference fades out over some 30 m
+            y = np.where(h, y, (w @ (y * h)) / np.maximum(w.sum(1), 1e-9))
+        y = np.where(fixed[I[m]], 0.0, y)
+        big = max(big, float(np.abs(y).max()))
+        z[I[m]] += y
+    log("main roads: twin one-way lines brought to one height on %.1f km, moved by up to %.2f m" % (hit.sum() * 3.0 / 1000, big))
+    return z
+
+
+def slips(S, pins, log=print, gap=5.0, most=3.0, gap_main=1.5, most_main=1.8):
+    """v103: a slip lane passing close beside a roundabout lies at the ring's height there. Each was fitted by itself, and where their edges are drawn as one
+    surface the ground stood 1.3 m askew between them (road 73 south of Veszprem, (31716,-2638)). The same where a slip road runs along the edge of a main road:
+    8313 at road 8 had a hump of 1.2 m in the mouth (22853,1689). Called with the finished heights -> pins for one more solve, or None"""
+    if not on():
+        return None
+    ways = S["ways"]
+    off = np.cumsum([0] + [len(w["P"]) for w in ways])
+    mask, z = np.array(pins[0], bool), np.array(pins[1], float)
+    zc = np.concatenate([np.asarray(w["z"], float) for w in ways])
+    A, B, AZ, BZ, HW, RG = [], [], [], [], [], []
+    for n, w in enumerate(ways):
+        rg = bool(w.get("ring"))
+        if len(w["P"]) < 2 or not (rg or (w["cls"] in MAIN and not w.get("bridge"))):
+            continue
+        P, q = np.asarray(w["P"], float), zc[off[n]:off[n + 1]]
+        A.append(P[:-1]); B.append(P[1:]); AZ.append(q[:-1]); BZ.append(q[1:])
+        HW.append(np.full(len(P) - 1, w["w"] / 2)); RG.append(np.full(len(P) - 1, rg))
+    if not A:
+        return None
+    A, B, AZ, BZ, HW, RG = np.vstack(A), np.vstack(B), np.concatenate(AZ), np.concatenate(BZ), np.concatenate(HW), np.concatenate(RG)
+    D = B - A
+    L2 = np.maximum((D ** 2).sum(1), 1e-9)
+    cnt, big, at = [0, 0], [0.0, 0.0], [None, None]
+    PA = np.vstack([np.asarray(w["P"], float) for w in ways])
+    WI = np.repeat(np.arange(len(ways)), [len(w["P"]) for w in ways])
+    zw = zc.copy()                                             # (heights as corrected so far)
+    for n, w in enumerate(ways):
+        if not w["cls"].endswith("_link") or w.get("ring") or w.get("bridge") or w.get("dual") or not w.get("oneway") or len(w["P"]) < 3:
+            continue
+        P = np.asarray(w["P"], float)
+        near = ((np.maximum(A, B) > P.min(0) - 25) & (np.minimum(A, B) < P.max(0) + 25)).all(1)
+        if not near.any():
+            continue
+        a, d, l2, az, bz, hw_, rg_ = A[near], D[near], L2[near], AZ[near], BZ[near], HW[near], RG[near]
+        cor = np.full(len(P), np.nan)                          # metres to the height it should have, where known
+        for k, p in enumerate(P):
+            t = np.clip(((p - a) * d).sum(1) / l2, 0.0, 1.0)
+            q = np.hypot(*(a + d * t[:, None] - p).T) - hw_ - w["w"] / 2
+            q = np.where(rg_, q - gap, q - gap_main)           # (< 0: beside it)
+            zz = az + (bz - az) * t
+            ok = (q < 0.0) & (np.abs(zz - zc[off[n] + k]) < np.where(rg_, most, most_main))
+            if not ok.any():
+                continue
+            j = int(np.where(ok, q - 100.0 * rg_, 1e9).argmin())
+            g = int(not rg_[j])
+            cor[k] = zz[j] - zc[off[n] + k]
+            cnt[g] += 1
+            if abs(cor[k]) > big[g]:
+                big[g], at[g] = abs(cor[k]), p
+        # a bridge's ramp lifts the slip roads that end on it by the same metres as itself, end to end: one that lay 1.2 m off before lies so after it, and its
+        # far end hangs over a road that was not lifted
+        own = slice(off[n], off[n + 1])
+        for k in (0, len(P) - 1):
+            if mask[off[n] + k] and np.isnan(cor[k]):
+                e = np.hypot(*(PA - P[k]).T)
+                e[own] = 1e9
+                q = np.nonzero(e < 2.5)[0]
+                q = q[np.argsort(e[q], kind="stable")]
+                q = q[np.unique(WI[q], return_index=True)[1]]  # (the nearest sample of each other road there: two that run on as each other outvote one)
+                if len(q):
+                    v = float(np.median(np.r_[zw[q], zc[off[n] + k]] if len(q) == 2 else zw[q]))
+                    if abs(v - zc[off[n] + k]) < most_main:
+                        cor[k] = v - zc[off[n] + k]
+        kn = np.nonzero(np.isfinite(cor))[0]
+        if not len(kn):
+            continue
+        sl = _arc(P)
+        hi = np.clip(np.searchsorted(kn, np.arange(len(P))), 0, len(kn) - 1)
+        lo = np.clip(np.searchsorted(kn, np.arange(len(P)), "right") - 1, 0, len(kn) - 1)
+        da, db = np.abs(sl - sl[kn[lo]]), np.abs(sl[kn[hi]] - sl)
+        fa, fb = (np.clip(1.0 - d_ / 40.0, 0.0, 1.0) for d_ in (da, db))
+        fa, fb = fa * fa * (3.0 - 2.0 * fa), fb * fb * (3.0 - 2.0 * fb)
+        ca, cb = cor[kn[lo]], cor[kn[hi]]
+        c_ = np.where(lo == hi, ca * fa, np.where(da + db < 80.0, (ca * db + cb * da) / np.maximum(da + db, 1e-9), ca * fa + cb * fb))
+        c_ = np.where(np.isfinite(cor), cor, c_)
+        put = np.isfinite(cor) | mask[own]                     # (what the ramp pinned follows, fading out over 40 m; the rest is free)
+        z[own] = np.where(put, zc[own] + c_, z[own])
+        mask[own] |= put
+        zw[own] = np.where(put, z[own], zw[own])
+    if not sum(cnt):
+        return None
+    for g, nm in enumerate(("beside roundabouts laid at the ring's height", "along main roads laid at their height")):
+        if cnt[g]:
+            log("main roads: slip lanes %s: %d samples, moved by up to %.2f m%s" % (nm, cnt[g], big[g], " at (%.0f, %.0f)" % tuple(at[g]) if at[g] is not None else ""))
+    return mask, z
+
+
+def heights(S, mask, z, zfun, near_loop, hw, planes=(), rail=None, log=print, blend=32.0):
     """pins (mask, z) for every sample of the main roads; existing pins and the loop road stay and are met"""
     import dual as DU
+    import road_heights as RH
     import streets as ST
     if not on():
         return mask, z
     ST.tables(S)
+    n_dz = 0.0
     ways = S["ways"]
     off = np.cumsum([0] + [len(w["P"]) for w in ways])
     mask, z = np.array(mask, bool), np.array(z, float)
+    fixed0 = mask.copy()
     zc = np.concatenate([np.asarray(w["z"], float) for w in ways])
     ok = lambda n: ways[n]["cls"] in MAIN and not ways[n].get("ring") and not ways[n].get("dual") and not ways[n].get("touge") and len(ways[n]["P"]) >= 2      # noqa: E731
     # what runs over a road (a deck, a railway): there it may really dip
@@ -165,6 +310,24 @@ def heights(S, mask, z, zfun, near_loop, hw, planes=(), rail=None, log=print):
         g = np.arange(0.0, s[-1] + 1.0, 3.0)
         G = np.c_[np.interp(g, s, P[:, 0]), np.interp(g, s, P[:, 1])]
         d = np.asarray(zfun(G), float)
+        known = np.zeros(len(g), bool)
+        if RH.on():                                           # v103: the real road over the 25 m ground model (photo heights)
+            sg = np.interp(s, g, np.arange(len(g)))
+            dz, a = np.zeros(len(g)), 0
+            for n, _ in seq:
+                b = a + len(ways[n]["P"])
+                i0, i1 = max(int(sg[a]) - 1, 0), min(int(sg[b - 1]) + 2, len(g))
+                v, k_ = RH.dz_way(ways[n].get("id"), G[i0:i1])
+                m_ = k_ > 0
+                dz[i0:i1][m_], known[i0:i1][m_] = v[m_], k_[m_] > 0.75
+                a = b
+            # (zfun is the loop road's own height at the loop, the ground's from `blend` m beside it: the loop has its photo heights in it already.
+            # Counted twice there, road 82's other carriageway stood 2 m high as a heap of asphalt at the end of the loop's bridge, (32884,-151))
+            tl = np.clip((np.asarray(near_loop(G)[1], float) - hw) / blend, 0.0, 1.0)
+            dz = dz * tl * tl * (3.0 - 2.0 * tl)
+            d = d + dz
+            if np.abs(dz).max() > 0.5:
+                n_dz += float((np.abs(dz) > 0.5).sum() * 3.0)
         br = np.interp(g, s, np.concatenate([np.full(len(ways[n]["P"]), float(bool(ways[n].get("bridge")))) for n, _ in seq])) > 0.01
         gap = np.r_[False, np.diff(s) > 12.0]                 # (a deck of its own lies between two pieces)
         for k in np.nonzero(gap)[0]:
@@ -182,7 +345,8 @@ def heights(S, mask, z, zfun, near_loop, hw, planes=(), rail=None, log=print):
         if keepout.any():
             kk = np.nonzero(keepout)[0]
             keepout |= np.abs(g[:, None] - g[kk][None]).min(1) < 45.0
-        hit, top = _dips(g, d, br, keepout, {5: 0.045, 4: 0.045, 3: 0.06, 2: 0.10}[rk])
+        hit, top = _dips(g, d, br, keepout, {5: 0.045, 4: 0.045, 3: 0.06, 2: 0.10}[rk])      # (v103: what the photos measured is no dip of the model)
+        hit &= ~known
         w = np.where(br | hit, 1e-4, 1.0)
         # fixed: pins there already, the loop road, a levelled roundabout, a bigger road's surface
         fx, fz = np.zeros(len(g), bool), np.zeros(len(g))
@@ -245,7 +409,9 @@ def heights(S, mask, z, zfun, near_loop, hw, planes=(), rail=None, log=print):
             q = int(chg.argmax())
             log("  main road %s: %.1f km, height line moved up to %.1f m at (%.0f, %.0f), steepest now %.1f %%" % (
                 nm, s[-1] / 1000, chg[q], P[q, 0], P[q, 1], 100 * np.abs(np.gradient(x, 3.0)).max()))
-    log("main roads: %d height lines over whole roads, %d samples; %d dips of the ground model bridged" % (len(CH), n_s, len(rep)))
+    z = np.where(mask, _twins(ways, off, np.where(mask, z, zc), fixed0, log), z)
+    log("main roads: %d height lines over whole roads, %d samples; %d dips of the ground model bridged; %.1f km moved by photo heights" % (
+        len(CH), n_s, len(rep), n_dz / 1000))
     for q in sorted(rep, key=lambda q: -q[0])[:40]:
         log("  dip %.1f m deep, %.0f m long, %s at (%.0f, %.0f): the road %.1f m over the model" % (q[0], q[3], q[1], q[2][0], q[2][1], q[4]))
     return mask, z

@@ -228,9 +228,21 @@ def _relation_buildings(data, name):
 JOIN_WAYS = {170928550: 277784402}
 
 
+# nodes moved a few metres east / north, by way and node number (v103: the lane past the MOL shop in Veszprem ran under the shop's corner)
+MOVE_NODES = {734172261: {-1: (2.0, -4.5)}, 734172262: {0: (2.0, -4.5), 1: (2.0, -5.5), 2: (0.0, -4.0)}}
+
+
 def _join_ways(data, name):
     if not name.endswith(".json") or not isinstance(data, dict) or not data.get("elements"):
         return data
+    for e in data["elements"]:
+        if e.get("type") == "way" and e.get("id") in MOVE_NODES and e.get("geometry") and not e.get("moved_"):
+            e["geometry"] = [dict(p) if p else p for p in e["geometry"]]
+            for k_, (dx_, dy_) in MOVE_NODES[e["id"]].items():
+                if len(e["geometry"]) > (k_ if k_ >= 0 else -k_ - 1) and e["geometry"][k_]:
+                    e["geometry"][k_]["lon"] += dx_ / 75800.0
+                    e["geometry"][k_]["lat"] += dy_ / 111200.0
+            e["moved_"] = True
     by = {e["id"]: e for e in data["elements"] if e.get("type") == "way" and (e["id"] in JOIN_WAYS or e["id"] in JOIN_WAYS.values())}
     for a_, b_ in JOIN_WAYS.items():
         g, h = (by.get(a_) or {}).get("geometry"), (by.get(b_) or {}).get("geometry")
@@ -1716,6 +1728,15 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
     stage("road profile")
     # ---- 3. road height profile
     z_raw = dem_at(x, y)
+    try:                                              # v103: banks and cuttings the 25 m ground model has not (road_heights.py)
+        import road_heights as _RH
+        if _RH.on():
+            dzr_, okr_ = _RH.dz_line(np.c_[x, y])
+            z_raw = z_raw + dzr_
+            log("road profile: photo heights known on %.1f km of the loop, moved by up to %.1f m, %.1f km by more than 0.5 m" % (
+                okr_.sum() * step / 1000, float(np.abs(dzr_).max()), (np.abs(dzr_) > 0.5).sum() * step / 1000))
+    except Exception as e:  # noqa
+        log("road heights skipped:", e)
     zr = gauss_closed(z_raw, SMOOTH_Z / step)
     if os.environ.get("PROFILE_DUMP"):
         # only the raw heights along the route are wanted (finding the bridges for profile_ignore_km)
@@ -2570,7 +2591,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 mr_m_ = None
                 if _MR.on():                                          # v102: whole main roads on one engineered line
                     mr_m_, mr_z_ = _MR.heights(S_st, tp0_ | pins_[0], np.where(tp0_, tp1_, pins_[1]), zfun_st,
-                                               lambda P_: nearest_many(kd, np.asarray(P_, float)), hw, planes=planes_, rail=det_prep.get("railway"), log=log)
+                                               lambda P_: nearest_many(kd, np.asarray(P_, float)), hw, planes=planes_, rail=det_prep.get("railway"), log=log, blend=BLEND_DIST)
                     a_ = 0
                     for w_ in S_st["ways"]:                           # (the bridges' ramps start from it, and may leave it)
                         b_ = a_ + len(w_["P"])
@@ -2591,6 +2612,16 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                 _ST.solve_heights(S_st, zfun_st, lambda P_: nearest_many(kd, np.asarray(P_, float)), hw,
                                   lam=float(TC.T.get("street_lambda", 400.0)), log=log, planes=planes_, obs=obs_,
                                   w_obs=5.0, pins=pins_)
+                try:
+                    import mainroads as _MR2
+                    ps_ = _MR2.slips(S_st, pins_, log=log)            # (v103: slip lanes beside a roundabout at its height)
+                    if ps_ is not None:
+                        pins_ = ps_
+                        _ST.solve_heights(S_st, zfun_st, lambda P_: nearest_many(kd, np.asarray(P_, float)), hw,
+                                          lam=float(TC.T.get("street_lambda", 400.0)), log=log, planes=planes_, obs=obs_,
+                                          w_obs=5.0, pins=pins_)
+                except Exception as e:  # noqa
+                    log("slip lanes beside roundabouts skipped:", e)
         _ST.level_paths(S_st, lambda P_: nearest_many(kd, np.asarray(P_, float)), zr, hw, log=log)
         import touge as _TG
         _TG.bank(S_st, log=log)
@@ -2956,6 +2987,14 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             log("water skipped:", e)
             traceback.print_exc()
             WAT = None
+    if TC.T.get("big_lake") and TC.T.get("water") and det_prep is not None:      # the Balaton's shore line in the ground (bal_lake.py)
+        try:
+            import bal_lake as _BL
+            pts, zp = _BL.terrain(pts, zp, E_w, inside_w, WAT, log=log)
+        except Exception as e:  # noqa
+            import traceback
+            log("Balaton shore skipped:", e)
+            traceback.print_exc()
     if S_st and S_st.get("decks"):
         import bridges_auto as _BA
         pts, zp = _BA.clamp_terrain(S_st, pts, zp, log=log)
@@ -3278,6 +3317,9 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         tcls[_WT.in_water(WAT, cen[:, :2], 0.3) & np.isin(tcls, [1, 3])] = landuse_build.IDX["terrain_meadow"]
         tcls[bed_] = 1                                                # mud under the water (no 3D grass through it)
         log("water: %d ground triangles are lake and stream beds" % int(bed_.sum()))
+    if lu is not None and TC.T.get("big_lake"):                       # mud under the lake
+        import bal_lake as _BL
+        tcls = _BL.classes(tcls, cen)
     PAVE_IDX = (landuse_build.BASE + len(landuse_build.MATS)) if lu is not None else None
     if PAVE_IDX is not None and det_prep is not None and TC.T.get("city_centres"):
         # town centre (Ajka Belvaros): the ground within 8 m of the buildings is paved (forecourts, pavements,
@@ -3521,9 +3563,23 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             log("railway: %d level crossings on the loop road raised to the rail tops" % n_x_)
     plain = np.zeros(N, bool)
     mat_road_b = None
-    if TC.T.get("plain_refs"):
-        plain = np.array([r_ in TC.T["plain_refs"] for r_ in ref_at])
-        if det_prep is not None and det_prep.get("town") is not None:
+    lvl_ = None
+    try:                                              # v103: paint_plan.py: 0 no lines, 1 the centre line, 2 all
+        import paint_plan as _PP
+        if _PP.on():
+            lvl_ = _PP.level_line(np.c_[x, y], ref_at)
+            kk_ = int(60.0 / step)
+            sh_ = [np.convolve(np.r_[(lvl_ == v_)[-kk_:], lvl_ == v_, (lvl_ == v_)[:kk_]].astype(float), np.ones(2 * kk_ + 1), mode="same")[kk_:-kk_] for v_ in (0, 1, 2)]
+            lvl_ = np.argmax(sh_, axis=0)
+            log("road surface: the loop's lines: none %.1f km, centre line %.1f km, all %.1f km" % tuple((lvl_ == v_).sum() * step / 1000 for v_ in (0, 1, 2)))
+    except Exception as e:  # noqa
+        log("paint plan skipped:", e)
+        lvl_ = None
+    if TC.T.get("plain_refs") or lvl_ is not None:
+        plain = np.array([r_ in (TC.T.get("plain_refs") or ()) for r_ in ref_at])
+        if lvl_ is not None:
+            plain = lvl_ == 1
+        elif det_prep is not None and det_prep.get("town") is not None:
             plain &= ~det_prep["town"]
         kk_ = int(60.0 / step)                               # no flicker: runs shorter than 120 m follow their surroundings
         sm_ = np.convolve(np.r_[plain[-kk_:], plain, plain[:kk_]].astype(float), np.ones(2 * kk_ + 1) / (2 * kk_ + 1),
@@ -3535,7 +3591,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                                         name="roadb", worn=0.15)
             mat_road_b = pbr_material("road_asphalt_b", "roadb", (0.12, 0.12, 0.12, 1), 0.82, 0.25)
             lu_kn5_mats["road_asphalt_b"] = ("ksPerPixelNM", "roadb_diff", "roadb_nrm", K5_NM_PROPS(0.30, 0.30, 0.10, 20.0), False)
-            log("road surface: %.1f km without edge lines (%s)" % (plain.sum() * step / 1000, ", ".join(TC.T["plain_refs"])))
+            log("road surface: %.1f km without edge lines (%s)" % (plain.sum() * step / 1000, ", ".join(TC.T.get("plain_refs") or ("paint_plan",))))
     # round a roundabout the loop road has no centre line and no baked edge lines (the ring's own lines are painted
     # on top by city.rings, broken at every arm): plain asphalt there
     kind = plain.astype(int)
@@ -3543,6 +3599,8 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
     on_ring = np.zeros(N, bool)
     for c_, R_, arc_ in loop_rings:
         on_ring |= arc_
+    if lvl_ is not None:
+        on_ring |= lvl_ == 0
     if on_ring.any():
         if not os.path.exists(os.path.join(tdir, "roadr_diff.png")):
             photo_tex.make_road(tdir, ROAD_WIDTH, TEX_ROAD_LEN, seed=13, markings=False, centre_line=False,
@@ -4146,7 +4204,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                             if h_ < 5.0:
                                 extra_trees.append(landuse_build._shrub(rngR, x_, y_, max(0.8, h_), shrub_h, landuse_build.MANTLE_KEYS))
                             else:
-                                extra_trees.append((float(x_), float(y_), float(np.clip(h_ / 15.0, 0.4, 1.35))))
+                                extra_trees.append((float(x_), float(y_), -float(np.clip(h_, 5.0, 32.0)) if TC.T.get("tree_heights", TC.T.get("main_roads")) else float(np.clip(h_ / 15.0, 0.4, 1.35))))
                             n_t_ += 1
                     for k_, ring_ in enumerate(rt_.get("belts", [])):
                         R_ = np.asarray(ring_, float)
@@ -4166,7 +4224,7 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
                             if hh_ < 5.0:
                                 extra_trees.append(landuse_build._shrub(rngR, x_, y_, max(0.8, hh_), shrub_h, landuse_build.MANTLE_KEYS))
                             else:
-                                extra_trees.append((float(x_), float(y_), float(np.clip(hh_ / 15.0, 0.4, 1.3))))
+                                extra_trees.append((float(x_), float(y_), -float(np.clip(hh_, 5.0, 32.0)) if TC.T.get("tree_heights", TC.T.get("main_roads")) else float(np.clip(hh_ / 15.0, 0.4, 1.3))))
                             n_b_ += 1
                     log("roadside trees from the aerial photo: %d single trees, %d trees / shrubs in %d belts" % (
                         n_t_, n_b_, len(rt_.get("belts", []))))
@@ -4564,6 +4622,12 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
             sc_t[n_forest:] = et[:, 2]                   # smaller fruit / garden trees
         spr_h = np.array([sprites[skeys[i]]["height"] for i in vidx])
         spr_w = np.array([sprites[skeys[i]]["width"] for i in vidx])
+        # v103 (found by the Balaton map's builder): a tree measured on the photo comes as minus its height in metres; the pictures are 17-27 m tall, not 15,
+        # these trees stood 1.67 times too tall
+        mt_ = sc_t < 0
+        sc_t[mt_] = -sc_t[mt_] / spr_h[mt_]
+        if mt_.any():
+            log("trees: %d at the height measured on the photo, median %.1f m" % (int(mt_.sum()), float(np.median((sc_t * spr_h)[mt_]))))
         squeeze_t = np.where(pat | np.array([skeys[i] == "broad_a" for i in vidx]), 1.0, TREE_BROAD_SQUEEZE)
         squeeze_t[np.array([skeys[i].startswith("shrub") for i in vidx])] = 0.85
         squeeze_t[np.array([skeys[i] in ("bush_a", "bush_b", "fern_a", "nettle_a", "tallgrass_a") for i in vidx])] = 1.0
@@ -4577,6 +4641,48 @@ def build(route_provider=None, dem_provider=None, export_fbx=None, forest_provid
         if S_st is not None and S_st.get("net") is not None:
             import roadnet as _NET
             d_road_ = np.minimum(d_road_, np.maximum(0.0, _NET.field_at(S_st, np.c_[px, py])))
+        if TC.T.get("main_roads"):
+            # v103: no trunk closer than 1.5 m to the asphalt of a numbered road (the photo's trees are good to about 2 m): moved out to 1.9 m, dropped
+            # where another road is in the way. Streets without a number keep their kerbside trees
+            try:
+                low_kind_ = np.array([skeys[i].startswith(("bush", "fern", "nettle", "tallgrass", "shrub")) for i in vidx])
+                cand_ = np.nonzero((d_road_ < 1.5) & ~low_kind_ & (spr_h * sc_t > 3.0))[0]
+                away_ = np.zeros(n_tr, bool)
+                n_num_ = n_mv_ = 0
+                for k in cand_:
+                    p_ = np.array([px[k], py[k]], float)
+                    il_, dl_ = (float(np.ravel(v_)[0]) for v_ in nearest_many(kd, p_[None]))
+                    il_ = int(il_)
+                    c_ = None
+                    if dl_ - hw < 1.5 and (ref_at[il_] or TC.T.get("ref_all")):
+                        c_ = np.array([x[il_], y[il_]], float)
+                    elif S_st is not None and st_idx is not None:
+                        q_, dq_ = st_idx.query(float(p_[0]), float(p_[1]), 2)
+                        if q_ is not None and S_st["ways"][int(S_st["swid"][q_])].get("ref"):
+                            c_ = np.array([S_st["sx"][q_], S_st["sy"][q_]], float)
+                    if c_ is None:
+                        continue
+                    n_num_ += 1
+                    u_ = (p_ - c_) / max(float(np.hypot(*(p_ - c_))), 1e-6)
+                    p2_ = p_ + u_ * (1.9 - float(d_road_[k]))
+                    d2_ = max(0.0, float(np.ravel(nearest_many(kd, p2_[None])[1])[0]) - hw)
+                    if S_st is not None and S_st.get("net") is not None:
+                        d2_ = min(d2_, max(0.0, float(np.ravel(_NET.field_at(S_st, p2_[None]))[0])))
+                    if d2_ < 1.5:
+                        away_[k] = True
+                    else:
+                        px[k], py[k], pz[k], d_road_[k] = p2_[0], p2_[1], ground_fn(float(p2_[0]), float(p2_[1])), d2_
+                        n_mv_ += 1
+                log("trees: %d trunks stood closer than 1.5 m to a numbered road (%d to any road): %d moved out, %d dropped" % (n_num_, len(cand_), n_mv_, int(away_.sum())))
+                if away_.any():
+                    g_ = ~away_
+                    px, py, pz, pb, pat, vidx, rot, flip, smul_t, is_near, sc_t, squeeze_t, d_road_ = (a_[g_] for a_ in (px, py, pz, pb, pat, vidx, rot, flip, smul_t, is_near, sc_t, squeeze_t, d_road_))
+                    n_forest = int(g_[:n_forest].sum())
+                    n_tr = len(px)
+            except Exception as e:  # noqa
+                import traceback
+                log("trees at the lane skipped:", e)
+                traceback.print_exc()
         clean_ = [i_ for i_ in broad_i if skeys[i_] in prof_ and _TG.low_half(prof_[skeys[i_]], 1.0, 6.0) < 0.8 and sprites[skeys[i_]]["height"] > 12.0]
         n_sw_ = n_sm_ = n_gone_ = 0
         gone_ = np.zeros(n_tr, bool)
